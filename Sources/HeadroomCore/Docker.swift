@@ -95,7 +95,8 @@ public struct Docker: Sendable {
         prune(.containers, ["container", "prune"])
         // `-a` covers untagged images too, so the two image categories are one command when both are wanted.
         if categories.contains(.unusedImages) { prune(.unusedImages, ["image", "prune", "-a"]) } else { prune(.images, ["image", "prune"]) }
-        prune(.buildCache, ["builder", "prune"])
+        // `-a` here means every unused record, which is what the report counts. Without it Docker leaves all but dangling ones.
+        prune(.buildCache, ["builder", "prune", "-a"])
         return freed.filter { $0.value > 0 }
     }
 

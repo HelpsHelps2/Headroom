@@ -46,6 +46,9 @@ public actor Engine {
         let lease = try ProcessLease(path: directory.appendingPathComponent("operation.lock").path)
         defer { withExtendedLifetime(lease) {} }
         try store.save(preferences)
+        // The app runs no schedule checks while automatic cleanup is off, so the Docker interval is dropped here, when
+        // the setting changes. Turning it back on then starts a fresh interval instead of cleaning at the next check.
+        if !preferences.cleansDockerAutomatically { try store.forgetDocker() }
     }
     public func history() throws -> [HistoryEntry] { try store.history() }
     public func space(since: Date) throws -> [SpaceSample] { try store.space(since: since) }
@@ -142,11 +145,7 @@ public actor Engine {
     }
     private func cleanDockerIfDue() throws -> [HistoryEntry] {
         let preferences = try store.preferences(), now = clock()
-        guard preferences.cleansDockerAutomatically else {
-            // Turning it back on later starts a fresh interval instead of cleaning at once.
-            try store.forgetDocker()
-            return []
-        }
+        guard preferences.cleansDockerAutomatically else { return [] }
         let space = DiskSpace(capacity: inventory.capacity, available: inventory.available)
         let early = preferences.cleansWhenLow && LowSpace.isLow(space, preferences) && now >= dockerRetry
         // A stopped Docker doesn't use up the interval: the first check after it starts cleans.

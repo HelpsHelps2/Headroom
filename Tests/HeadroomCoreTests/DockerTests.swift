@@ -122,7 +122,7 @@ final class DockerTests: XCTestCase {
         let standard = Docker(runner: fake.run).reclaim(DockerPreferences().categories)
         XCTAssertNil(fake.removal("container", "prune"))
         XCTAssertEqual(fake.removal("image", "prune"), ["image", "prune", "-f"])
-        XCTAssertEqual(fake.removal("builder", "prune"), ["builder", "prune", "-f"])
+        XCTAssertEqual(fake.removal("builder", "prune"), ["builder", "prune", "-a", "-f"], "the report counts all unused cache, not only dangling")
         XCTAssertEqual(standard, [.volumes: 7_272_000_000, .images: 412_000_000, .buildCache: 1_840_000_000])
 
         fake.forget()
@@ -233,7 +233,7 @@ final class DockerTests: XCTestCase {
         let cleaned = try await run(engine, clock, minutes: 5)
         XCTAssertEqual(cleaned.count, 3)
         XCTAssertTrue(cleaned.allSatisfy(\.automatic))
-        XCTAssertEqual(fake.removal("builder", "prune"), ["builder", "prune", "-f", "--filter", "until=120m"])
+        XCTAssertEqual(fake.removal("builder", "prune"), ["builder", "prune", "-a", "-f", "--filter", "until=120m"])
         XCTAssertNil(fake.removal("container", "prune"), "stopped containers need their own switch")
 
         fake.forget()
@@ -266,20 +266,36 @@ final class DockerTests: XCTestCase {
         XCTAssertEqual(started.count, 3, "cleaned at the first check after Docker starts")
     }
 
-    func testTurningDockerBackOnStartsAFreshInterval() async throws {
+    func testTurningCleanupBackOnStartsAFreshInterval() async throws {
+        // The app stops checking the schedule while automatic cleanup is off or paused, so nothing runs in between.
+        let changes: [(inout Preferences) -> Void] = [{ $0.scheduled = false }, { $0.paused = true }, { $0.docker.automatic = false }]
+        for change in changes {
+            let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+            let on = automatic(f)
+            try await engine.save(on)
+            _ = try await engine.runScheduleIfDue()
+            var off = on; change(&off)
+            try await engine.save(off)
+            clock.advance(3 * 3600)
+            try await engine.save(on)
+            let early = try await run(engine, clock, minutes: 55)
+            XCTAssertTrue(early.isEmpty, "long overdue by the old clock, but it was off")
+            XCTAssertTrue(fake.removals.isEmpty)
+            let due = try await run(engine, clock, minutes: 10)
+            XCTAssertEqual(due.count, 3)
+        }
+    }
+    func testSwitchingDockerOffAndOnBetweenChecksStartsAFreshInterval() async throws {
         let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
         var p = automatic(f)
         try await engine.save(p)
         _ = try await engine.runScheduleIfDue()
-        p.docker.automatic = false
-        try await engine.save(p)
-        _ = try await run(engine, clock, minutes: 180)
-        p.docker.automatic = true
-        try await engine.save(p)
-        let early = try await run(engine, clock, minutes: 55)
-        XCTAssertTrue(early.isEmpty, "long overdue by the old clock, but it was off")
-        let due = try await run(engine, clock, minutes: 10)
-        XCTAssertEqual(due.count, 3)
+        _ = try await run(engine, clock, minutes: 55)
+        p.docker.automatic = false; try await engine.save(p)
+        p.docker.automatic = true; try await engine.save(p)
+        let entries = try await run(engine, clock, minutes: 55)
+        XCTAssertTrue(entries.isEmpty)
+        XCTAssertTrue(fake.removals.isEmpty)
     }
 
     func testLowSpaceCleansDockerBeforeTheInterval() async throws {
