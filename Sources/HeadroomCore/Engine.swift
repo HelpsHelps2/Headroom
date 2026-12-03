@@ -101,7 +101,13 @@ public actor Engine {
     /// Cleans what automatic cleanup may remove, at most once per interval. A check with nothing ready does not use up
     /// the interval, so output that becomes idle later is cleaned at the next check instead of a full interval later.
     public func runScheduleIfDue() throws -> [HistoryEntry] {
-        try cleanOutputIfDue() + cleanDockerIfDue()
+        let output = try cleanOutputIfDue()
+        // Folder entries are already in History. A Docker step that can't run, for instance because another Headroom
+        // process holds the lease, must not hide them from the caller. Its interval stays open for the next check.
+        do { return try output + cleanDockerIfDue() } catch {
+            if output.isEmpty { throw error }
+            return output
+        }
     }
     private func cleanOutputIfDue() throws -> [HistoryEntry] {
         let preferences = try store.preferences(), now = clock()
@@ -138,11 +144,18 @@ public actor Engine {
 
     /// Read-only, and off the actor: Docker can take seconds to answer.
     public nonisolated func dockerReport() -> DockerReport { docker.report() }
-    /// A person's own cleanup: the categories their settings include, without the automatic wait.
-    public func reclaimDocker() throws -> [HistoryEntry] {
-        let preferences = try store.preferences()
-        guard docker.report().state == .ready else { throw HeadroomError.message("Docker isn't running, so there is nothing to clean.") }
-        return try reclaimDocker(preferences.docker.categories, unusedFor: nil, automatic: false)
+    /// A person's own cleanup, without the automatic wait. `categories` is exactly what they confirmed, not the stored
+    /// setting, which can change while a confirmation is open.
+    public func reclaimDocker(_ categories: Set<DockerCategory>) throws -> [HistoryEntry] {
+        let lease = try ProcessLease(path: directory.appendingPathComponent("operation.lock").path)
+        defer { withExtendedLifetime(lease) {} }
+        switch docker.daemon() {
+        case .ready: break
+        case .notInstalled: throw HeadroomError.message("Docker isn't installed.")
+        case .notRunning: throw HeadroomError.message("Docker isn't running, so there is nothing to clean.")
+        case .unreadable: throw HeadroomError.message("Docker didn't answer. Nothing was removed. Try again in a moment.")
+        }
+        return try record(docker.reclaim(categories), automatic: false)
     }
     private func cleanDockerIfDue() throws -> [HistoryEntry] {
         let preferences = try store.preferences(), now = clock()
@@ -150,22 +163,32 @@ public actor Engine {
         // With no watched folder nothing is scanned, so there is no reading yet. The scanner measures the home volume then too.
         let space = inventory.capacity > 0 ? DiskSpace(capacity: inventory.capacity, available: inventory.available) : DiskSpace.read(path: home)
         let early = preferences.cleansWhenLow && LowSpace.isLow(space, preferences) && now >= dockerRetry
+        // The claim and the run share one lease, so a lease held elsewhere leaves the interval open instead of using it up.
+        let lease = try ProcessLease(path: directory.appendingPathComponent("operation.lock").path)
+        defer { withExtendedLifetime(lease) {} }
         // A stopped Docker doesn't use up the interval: the first check after it starts cleans.
         let docker = docker
         guard try store.dockerDue(now: now, interval: preferences.intervalHours * 3600, early: early,
-                                  ready: { docker.report().state == .ready }) else { return [] }
-        let entries = try reclaimDocker(preferences.docker.categories, unusedFor: preferences.keepHours * 3600, automatic: true)
+                                  ready: { docker.daemon() == .ready }) else { return [] }
+        let wait = preferences.keepHours * 3600, categories = preferences.docker.categories
+        // Docker records no time a volume stopped being used, and its creation time says nothing about that. As with
+        // folders (0002), Headroom goes by its own observation: a volume goes once these checks have seen it unused
+        // for the wait. A check that can't list volumes changes no record and removes none.
+        var volumes: Set<String> = []
+        if categories.contains(.volumes), let unused = docker.unusedAnonymousVolumes() {
+            volumes = Set(try store.observeUnusedVolumes(unused, now: now).filter { now.timeIntervalSince($0.value) >= wait }.keys)
+        }
+        let entries = try record(docker.reclaim(categories, unusedFor: wait, volumes: volumes, now: now), automatic: true)
         if early, entries.isEmpty { dockerRetry = now.addingTimeInterval(Self.lowSpaceBackoff) }
         return entries
     }
-    private func reclaimDocker(_ categories: Set<DockerCategory>, unusedFor: TimeInterval?, automatic: Bool) throws -> [HistoryEntry] {
-        let lease = try ProcessLease(path: directory.appendingPathComponent("operation.lock").path)
-        defer { withExtendedLifetime(lease) {} }
-        let run = UUID().uuidString, freed = docker.reclaim(categories, unusedFor: unusedFor, now: clock())
+    private func record(_ result: DockerReclaim, automatic: Bool) throws -> [HistoryEntry] {
+        let run = UUID().uuidString
         let entries = DockerCategory.allCases.compactMap { category -> HistoryEntry? in
-            guard let bytes = freed[category] else { return nil }
+            guard let bytes = result.bytes[category] else { return nil }
             return .init(id: UUID().uuidString, date: clock(), path: HistoryEntry.dockerPrefix + category.title, outcome: "Cleaned",
-                         detail: "Removed with Docker's own cleanup. Named volumes were kept.", bytes: bytes, run: run, automatic: automatic)
+                         detail: result.unsized.contains(category) ? HistoryEntry.dockerUnsized : "Removed with Docker's own cleanup. Named volumes were kept.",
+                         bytes: bytes, run: run, automatic: automatic)
         }
         for entry in entries { try store.record(entry) }
         return entries

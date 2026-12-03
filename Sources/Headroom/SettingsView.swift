@@ -113,6 +113,8 @@ struct SettingsView: View {
             }
             .scrollIndicators(.never)
         }
+        // Only here: the report makes Docker measure every volume, which isn't worth doing each time the window opens.
+        .onAppear { model.refreshDocker() }
     }
 
     @ViewBuilder private func dockerCard(_ docker: DockerReport) -> some View {
@@ -122,14 +124,16 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(running ? "\(Format.bytes(bytes)) unused" : "Docker isn't running").font(.sans(12, .medium))
-                        Text(!running ? "Headroom never starts it. Nothing is cleaned while it's stopped."
+                        Text(running ? "\(Format.bytes(bytes)) unused" : docker.state == .unreadable ? "Docker didn't report its disk use" : "Docker isn't running")
+                            .font(.sans(12, .medium))
+                        Text(docker.state == .unreadable ? "It's running, but its answer was late or unreadable. Nothing is cleaned until it reports."
+                             : !running ? "Headroom never starts it. Nothing is cleaned while it's stopped."
                              : model.preferences.docker.thorough ? "Everything Docker reports unused, except named volumes"
                              : "Untagged images, anonymous volumes, and build cache nothing uses")
                             .font(.sans(10.5)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    Button { model.confirmingDocker = true } label: {
+                    Button { model.requestDockerClean() } label: {
                         Text(model.cleaningDocker ? "Cleaning…" : "Clean…")
                             .font(.sans(11.5, .semibold)).foregroundStyle(theme.accent).contentShape(Rectangle())
                     }
@@ -138,9 +142,9 @@ struct SettingsView: View {
                     .opacity(running && bytes > 0 ? 1 : 0.5)
                 }
                 setting("Clean with automatic cleanup", detail: model.preferences.scheduled
-                        ? "Same schedule. Leaves anything newer than \(Format.hours(model.preferences.keepHours))"
+                        ? "Same schedule, after \(Format.hours(model.preferences.keepHours)) unused"
                         : "Needs Clean automatically") {
-                    Switch(isOn: model.preferences.docker.automatic, label: "Clean Docker with automatic cleanup") { model.toggleDockerAutomatic() }
+                    Switch(isOn: model.preferences.docker.automatic, label: "Clean Docker with automatic cleanup") { model.requestDockerAutomatic() }
                 }
                 .disabled(!model.preferences.scheduled).opacity(model.preferences.scheduled ? 1 : 0.5)
                 setting("Include containers and images", detail: "Stopped containers lose their own files. Unused images are pulled or built again.") {

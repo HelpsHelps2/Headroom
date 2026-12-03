@@ -165,6 +165,8 @@ public struct HistoryEntry: Codable, Identifiable, Sendable {
     public var restore: WorktreeRestore?
     /// Docker data has no folder, so its entries carry this label where a path would be.
     public static let dockerPrefix = "Docker · "
+    /// The detail of a Docker removal whose size Docker didn't report in full. It is recorded all the same.
+    public static let dockerUnsized = "Removed with Docker's own cleanup. Docker didn't report how much space all of it held."
     public init(id: String, date: Date, path: String, outcome: String, detail: String, bytes: Int64, run: String, automatic: Bool, restore: WorktreeRestore? = nil) {
         self.id = id; self.date = date; self.path = path; self.outcome = outcome
         self.detail = detail; self.bytes = bytes; self.run = run; self.automatic = automatic; self.restore = restore

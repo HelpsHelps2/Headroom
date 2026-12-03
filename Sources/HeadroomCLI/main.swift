@@ -22,7 +22,7 @@ struct HeadroomCLI {
             }
             if command == "docker" {
                 guard args.dropFirst().allSatisfy({ $0 == "--yes" }) else { print(usage); return }
-                let result: any Encodable = args.contains("--yes") ? try await engine.reclaimDocker() : engine.dockerReport()
+                let result: any Encodable = args.contains("--yes") ? try await engine.reclaimDocker(engine.preferences().docker.categories) : engine.dockerReport()
                 print(String(decoding: try encoder.encode(result), as: UTF8.self)); return
             }
             if command == "scan" || command == "worktrees", args.count > 1 {

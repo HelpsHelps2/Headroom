@@ -19,6 +19,7 @@ final class StateStore {
         try execute("CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY, date REAL NOT NULL, path TEXT NOT NULL, outcome TEXT NOT NULL, detail TEXT NOT NULL, bytes INTEGER NOT NULL)")
         // A new table rather than a schema version, so a copy of the app that predates it can still open this database.
         try execute("CREATE TABLE IF NOT EXISTS worktree_restore (entry TEXT PRIMARY KEY, top TEXT NOT NULL, common TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL)")
+        try execute("CREATE TABLE IF NOT EXISTS docker_volume (name TEXT PRIMARY KEY, since REAL NOT NULL)")
         if version < 2 {
             try execute("BEGIN")
             try execute("ALTER TABLE history ADD COLUMN run TEXT NOT NULL DEFAULT ''")
@@ -142,7 +143,28 @@ final class StateStore {
         try update("INSERT OR REPLACE INTO settings VALUES ('lastDocker',?)", ["\(now.timeIntervalSince1970)"])
         return old != nil
     }
-    func forgetDocker() throws { try execute("DELETE FROM settings WHERE id='lastDocker'") }
+    /// Drops the interval and every volume observation, so turning Docker cleanup back on starts both afresh.
+    func forgetDocker() throws {
+        try execute("DELETE FROM settings WHERE id='lastDocker'")
+        try execute("DELETE FROM docker_volume")
+    }
+    /// Records the anonymous volumes an automatic check found unused and returns when each was first seen so.
+    /// A name missing from this check is forgotten: a volume a container picked up again starts its wait over.
+    func observeUnusedVolumes(_ names: [String], now: Date) throws -> [String: Date] {
+        var seen: [String: Date] = [:]
+        do {
+            let stmt = try statement("SELECT name,since FROM docker_volume", []); defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW { seen[String(cString: sqlite3_column_text(stmt, 0))] = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)) }
+        }
+        let current = Set(names)
+        try execute("BEGIN")
+        do {
+            for name in seen.keys where !current.contains(name) { try update("DELETE FROM docker_volume WHERE name=?", [name]) }
+            for name in current where seen[name] == nil { try update("INSERT INTO docker_volume VALUES (?,?)", [name, "\(now.timeIntervalSince1970)"]) }
+            try execute("COMMIT")
+        } catch { try? execute("ROLLBACK"); throw error }
+        return Dictionary(uniqueKeysWithValues: current.map { ($0, seen[$0] ?? now) })
+    }
     /// Claims a scheduled run when the interval has passed and something is `ready`. Without anything ready the claim waits.
     func scheduleStarted() throws -> Bool { try scalar("SELECT value FROM settings WHERE id='lastSchedule'") != nil }
     func scheduleDue(now: Date, interval: TimeInterval, ready: Bool) throws -> Bool {

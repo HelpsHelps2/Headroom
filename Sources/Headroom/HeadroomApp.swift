@@ -100,15 +100,21 @@ private struct Screens: View {
         } message: { Text(model.error ?? "") }
         .alert("Clean up Docker?", isPresented: $model.confirmingDocker) {
             Button("Cancel", role: .cancel) {}
-            Button("Remove \(Format.bytes(model.dockerBytes))", role: .destructive) { model.cleanDocker() }
+            Button("Remove \(Format.bytes(model.dockerConfirmedBytes))", role: .destructive) { model.cleanDocker() }
         } message: {
             Text(model.dockerSummary)
+        }
+        .alert("Clean Docker automatically?", isPresented: $model.confirmingDockerAutomatic) {
+            Button("Cancel", role: .cancel) {}
+            Button("Turn On", role: .destructive) { model.setDockerAutomatic() }
+        } message: {
+            Text(model.dockerAutomaticMessage)
         }
         .alert("Clean automatically?", isPresented: $model.confirmingSchedule) {
             Button("Cancel", role: .cancel) {}
             Button("Turn On", role: .destructive) { model.setSchedule(true) }
         } message: {
-            Text("Headroom permanently deletes node_modules and Cargo target folders, with no review, once nothing has built, installed, or opened files in their project for \(Format.hours(model.preferences.keepHours)). It cleans at most every \(Format.hours(model.preferences.intervalHours)). Folders with open files, running builds, locks, or pins are always kept.")
+            Text("Headroom permanently deletes node_modules and Cargo target folders, with no review, once nothing has built, installed, or opened files in their project for \(Format.hours(model.preferences.keepHours)). It cleans at most every \(Format.hours(model.preferences.intervalHours)). Folders with open files, running builds, locks, or pins are always kept.\(model.preferences.docker.automatic ? " Docker is included: on the same schedule it also removes Docker's \(model.dockerAutomaticKinds). Named volumes are always kept." : "")")
         }
     }
 }

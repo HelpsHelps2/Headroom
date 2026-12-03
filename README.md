@@ -77,9 +77,16 @@ Containers that agents start for databases and tests leave data inside Docker's 
 - **Only if you turn it on:** stopped containers, whose own files go with them, and tagged images no container uses, which are pulled or built again when needed.
 - **Never:** named volumes, which usually hold a database, and anything a container is using. Headroom never starts Docker, and cleans nothing while it is stopped.
 
-**Clean with automatic cleanup** is off by default. With it on, Docker follows the automatic schedule: at most once per **Clean at most every**, leaving anything newer than **Clean when unused for**, and not at all while automatic cleanup is off or paused. Turning it on starts the interval and removes nothing.
+**Clean with automatic cleanup** is off by default and asks for confirmation when you turn it on. With it on, Docker follows the automatic schedule: at most once per **Clean at most every**, earlier only when space is low and **Clean right away when low** is on, and not at all while automatic cleanup is off or paused. Turning it on starts the interval and removes nothing. **Clean when unused for** means something different for each kind, because Docker keeps different times for each:
 
-Headroom removes through `docker` itself, so Docker decides what is unused at that moment. These removals can't be restored. Docker Desktop returns the freed space to macOS when it next compacts its disk image, so free space can lag behind History.
+- **Anonymous volumes:** Headroom has seen them unused for that long. Docker doesn't record when a volume stopped being used, so Headroom notes each unused one at every automatic run and removes it at the first run at least that long after it was first noted. A volume a stopped container held becomes unused only once the container is removed, so it waits another full period after that.
+- **Stopped containers:** stopped for that long, going by when each one exited.
+- **Build cache:** not used for that long.
+- **Images:** created that long ago. Docker doesn't track when an image was last used.
+
+Cleaning by hand has no wait. Headroom removes through `docker` itself, so Docker decides what is unused at that moment. Build cache is pruned on the builder Docker's own disk usage report measures, the one named after the current Docker context, never on a builder `docker buildx use` picked. These removals can't be restored. Docker Desktop returns the freed space to macOS when it next compacts its disk image, so free space can lag behind History.
+
+Headroom looks for `docker` in `/usr/local/bin`, `/opt/homebrew/bin`, `/opt/local/bin`, `~/.docker/bin`, `~/.rd/bin`, and `/Applications/Docker.app/Contents/Resources/bin`.
 
 ## Using it
 
@@ -108,7 +115,7 @@ dist/Headroom.app/Contents/MacOS/headroom-cli docker
 dist/Headroom.app/Contents/MacOS/headroom-cli clean --yes /absolute/path/node_modules /absolute/path/target
 ```
 
-`scan [folder ...]` replaces the watched folders with manual-only ones. `worktrees [folder ...]` does the same and reports each worktree's verdict and reason; removing them happens in the app. `docker` reports what Docker can give back, and `docker --yes` removes the kinds your settings include. Set `HEADROOM_STATE_DIR` to use a separate database, for example to inspect folders read-only without changing the app's settings.
+`scan [folder ...]` replaces the watched folders with manual-only ones. `worktrees [folder ...]` does the same and reports each worktree's verdict and reason; removing them happens in the app. `docker` reports what Docker can give back, and `docker --yes` removes the kinds your settings include, without the automatic wait, as cleaning by hand in the app does. Set `HEADROOM_STATE_DIR` to use a separate database, for example to inspect folders read-only without changing the app's settings.
 
 ## Limits
 
