@@ -509,22 +509,22 @@ final class DockerTests: XCTestCase {
         XCTAssertEqual(cleaned.map(\.path), [images, cache])
         XCTAssertTrue(cleaned.allSatisfy(\.automatic))
         XCTAssertEqual(fake.removal("buildx", "prune"), ["buildx", "prune", "--builder", "desktop-linux", "-a", "-f", "--filter", "until=120m"])
-        XCTAssertNil(fake.removal("volume", "rm"), "volumes have only been seen unused once")
+        XCTAssertNil(fake.removal("volume", "rm"), "volumes have only been seen unused for an hour")
         XCTAssertNil(fake.removal("rm"), "stopped containers need their own switch")
 
         fake.forget()
         let again = try await run(engine, clock, minutes: 55)
         XCTAssertTrue(again.isEmpty)
         XCTAssertTrue(fake.removals.isEmpty, "at most once per interval")
-        XCTAssertFalse(fake.calls.contains { $0.prefix(2) == ["volume", "ls"] }, "volumes are looked at only when a run is due")
+        XCTAssertTrue(fake.calls.contains { $0.prefix(2) == ["volume", "ls"] }, "volumes are still watched between runs")
     }
 
     func testVolumesGoOnceHeadroomHasSeenThemUnusedForTheWait() async throws {
         let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
         try await engine.save(automatic(f))
         _ = try await engine.runScheduleIfDue()
-        // First seen at the 1 h check. The 2 h check is an hour later, and the 3 h check is the first at least the wait after.
-        _ = try await run(engine, clock, minutes: 175)
+        // First seen when the switch went on. The 1 h run is too soon, and the 2 h run is the first at least the wait after.
+        _ = try await run(engine, clock, minutes: 115)
         XCTAssertNil(fake.removal("volume", "rm"), "created a month ago, but only seen unused two hours minus a check")
         let due = try await run(engine, clock, minutes: 5)
         XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new])
@@ -535,14 +535,39 @@ final class DockerTests: XCTestCase {
         let f = try Fixture(), fake = FakeDocker(volumes: [.anonymous(FakeDocker.old, "1GB")]), clock = Clock(), engine = try engine(f, fake, clock)
         try await engine.save(automatic(f))
         _ = try await engine.runScheduleIfDue()
-        _ = try await run(engine, clock, minutes: 60)   // seen at 1 h
+        _ = try await run(engine, clock, minutes: 60)   // seen unused since 0:00
         fake.volumes = [.anonymous(FakeDocker.old, "1GB", links: 1)]
-        _ = try await run(engine, clock, minutes: 60)   // in use at 2 h
+        _ = try await run(engine, clock, minutes: 60)   // in use from 1:05
         fake.volumes = [.anonymous(FakeDocker.old, "1GB")]
-        _ = try await run(engine, clock, minutes: 115)  // seen again at 3 h
-        XCTAssertNil(fake.removal("volume", "rm"), "the sighting at 1 h no longer counts")
-        _ = try await run(engine, clock, minutes: 65)
+        _ = try await run(engine, clock, minutes: 175)  // unused again from 2:05; the 4 h run is five minutes short
+        XCTAssertNil(fake.removal("volume", "rm"), "the time before a container used it no longer counts")
+        _ = try await run(engine, clock, minutes: 60)
         XCTAssertNotNil(fake.removal("volume", "rm"))
+    }
+
+    func testAGapInWatchingStartsEveryWaitOver() async throws {
+        let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+        try await engine.save(automatic(f))
+        _ = try await engine.runScheduleIfDue()
+        _ = try await run(engine, clock, minutes: 60)   // seen unused since 0:00
+        // Headroom is closed for an hour. A container could have used a volume and been removed meanwhile.
+        clock.advance(3600)
+        _ = try await run(engine, clock, minutes: 115)  // back at 2:05, with runs then and at 3:05
+        XCTAssertNil(fake.removal("volume", "rm"), "unused since 0:00 on paper, but unwatched for an hour of it")
+        _ = try await run(engine, clock, minutes: 60)   // 4:05 is two watched hours after 2:05
+        XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new])
+    }
+
+    func testAStoppedDockerDoesNotBreakTheWait() async throws {
+        let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+        try await engine.save(automatic(f))
+        _ = try await engine.runScheduleIfDue()
+        _ = try await run(engine, clock, minutes: 30)   // seen unused since 0:00
+        fake.running = false
+        _ = try await run(engine, clock, minutes: 60)   // nothing can use a volume while the daemon is down
+        fake.running = true
+        _ = try await run(engine, clock, minutes: 65)   // the open 1 h run happens at 1:35, the next at 2:35
+        XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new], "watched since 0:00, Docker stopped or not")
     }
 
     func testStoppedContainerFirstThenItsVolumeAfterAnotherWait() async throws {
@@ -608,7 +633,7 @@ final class DockerTests: XCTestCase {
         let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
         try await engine.save(automatic(f))
         _ = try await engine.runScheduleIfDue()
-        fake.running = false
+        fake.running = false; fake.forget()
         let stopped = try await run(engine, clock, minutes: 90)
         XCTAssertTrue(stopped.isEmpty)
         XCTAssertFalse(fake.calls.contains { $0.first != "version" }, "only the cheap check, at each check")
@@ -643,7 +668,8 @@ final class DockerTests: XCTestCase {
         fake.forget(); fake.running = true
         thief.release()
         let docker = try await run(engine, clock, minutes: 5)
-        XCTAssertEqual(docker.map(\.path), [images, cache], "the interval stayed open")
+        // The volumes have been watched since the switch went on, over the one-hour wait, through the stopped stretch.
+        XCTAssertEqual(docker.map(\.path), [images, volumes, cache], "the interval stayed open")
     }
 
     func testTurningCleanupBackOnStartsAFreshInterval() async throws {
@@ -671,13 +697,13 @@ final class DockerTests: XCTestCase {
         var p = automatic(f)
         try await engine.save(p)
         _ = try await engine.runScheduleIfDue()
-        _ = try await run(engine, clock, minutes: 60)                 // volumes seen at 1 h
+        _ = try await run(engine, clock, minutes: 60)                 // volumes seen unused since 0:00
         p.docker.automatic = false; try await engine.save(p)
         p.docker.automatic = true; try await engine.save(p)
-        _ = try await run(engine, clock, minutes: 5)                  // a fresh interval starts at 1:05
-        _ = try await run(engine, clock, minutes: 120)                // seen again at 2:05, and 3:05 is an hour after
-        XCTAssertNil(fake.removal("volume", "rm"), "the 1 h sighting was dropped with the switch")
-        _ = try await run(engine, clock, minutes: 60)
+        _ = try await run(engine, clock, minutes: 5)                  // a fresh interval and fresh sightings start at 1:05
+        _ = try await run(engine, clock, minutes: 60)                 // the 2:05 run is over two hours after 0:00
+        XCTAssertNil(fake.removal("volume", "rm"), "the sightings from before were dropped with the switch")
+        _ = try await run(engine, clock, minutes: 60)                 // 3:05 is two hours after 1:05
         XCTAssertNotNil(fake.removal("volume", "rm"))
     }
 
@@ -717,7 +743,7 @@ final class DockerTests: XCTestCase {
         XCTAssertFalse(fake.removals.isEmpty, "low space started a run")
         fake.forget()
         _ = try await run(engine, clock, minutes: 55)
-        XCTAssertTrue(fake.calls.isEmpty, "not retried every check")
+        XCTAssertTrue(fake.removals.isEmpty, "not retried every check")
         _ = try await run(engine, clock, minutes: 5)
         XCTAssertFalse(fake.removals.isEmpty, "retried an hour later")
     }

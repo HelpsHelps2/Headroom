@@ -145,25 +145,32 @@ final class StateStore {
     }
     /// Drops the interval and every volume observation, so turning Docker cleanup back on starts both afresh.
     func forgetDocker() throws {
-        try execute("DELETE FROM settings WHERE id='lastDocker'")
+        try execute("DELETE FROM settings WHERE id IN ('lastDocker','dockerWatched')")
         try execute("DELETE FROM docker_volume")
     }
-    /// Records the anonymous volumes an automatic check found unused and returns when each was first seen so.
-    /// A name missing from this check is forgotten: a volume a container picked up again starts its wait over.
-    func observeUnusedVolumes(_ names: [String], now: Date) throws -> [String: Date] {
+    /// Records the anonymous volumes a check found unused and returns when each was first seen so. `names` is nil
+    /// when the daemon is stopped: the records stand, since nothing can use a volume then. A name missing from the
+    /// list is forgotten, so a volume a container picked up again starts its wait over. `continuous` says whether the
+    /// watching held since the last check; when it didn't, every record is dropped first.
+    func observeUnusedVolumes(_ names: [String]?, now: Date, continuous: (Date) -> Bool) throws -> [String: Date] {
+        let watched = try scalar("SELECT value FROM settings WHERE id='dockerWatched'").flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
         var seen: [String: Date] = [:]
-        do {
+        if let watched, continuous(watched) {
             let stmt = try statement("SELECT name,since FROM docker_volume", []); defer { sqlite3_finalize(stmt) }
             while sqlite3_step(stmt) == SQLITE_ROW { seen[String(cString: sqlite3_column_text(stmt, 0))] = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)) }
         }
-        let current = Set(names)
         try execute("BEGIN")
         do {
-            for name in seen.keys where !current.contains(name) { try update("DELETE FROM docker_volume WHERE name=?", [name]) }
-            for name in current where seen[name] == nil { try update("INSERT INTO docker_volume VALUES (?,?)", [name, "\(now.timeIntervalSince1970)"]) }
+            if seen.isEmpty { try execute("DELETE FROM docker_volume") }
+            if let names {
+                let current = Set(names)
+                for name in seen.keys where !current.contains(name) { try update("DELETE FROM docker_volume WHERE name=?", [name]) }
+                for name in current where seen[name] == nil { try update("INSERT INTO docker_volume VALUES (?,?)", [name, "\(now.timeIntervalSince1970)"]) }
+            }
+            try update("INSERT OR REPLACE INTO settings VALUES ('dockerWatched',?)", ["\(now.timeIntervalSince1970)"])
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
-        return Dictionary(uniqueKeysWithValues: current.map { ($0, seen[$0] ?? now) })
+        return Dictionary(uniqueKeysWithValues: (names ?? []).map { ($0, seen[$0] ?? now) })
     }
     /// Claims a scheduled run when the interval has passed and something is `ready`. Without anything ready the claim waits.
     func scheduleStarted() throws -> Bool { try scalar("SELECT value FROM settings WHERE id='lastSchedule'") != nil }

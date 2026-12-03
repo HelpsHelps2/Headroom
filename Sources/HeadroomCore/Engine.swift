@@ -160,9 +160,14 @@ public actor Engine {
     private func cleanDockerIfDue() throws -> [HistoryEntry] {
         let preferences = try store.preferences(), now = clock()
         guard preferences.cleansDockerAutomatically else { return [] }
-        // With no watched folder nothing is scanned, so there is no reading yet. The scanner measures the home volume then too.
-        let space = inventory.capacity > 0 ? DiskSpace(capacity: inventory.capacity, available: inventory.available) : DiskSpace.read(path: home)
+        // With no watched folder nothing is scanned, so the last scan's reading is missing or from before the folders
+        // were removed. The scanner measures the home volume then too.
+        let scanned = !preferences.roots.isEmpty && inventory.capacity > 0
+        let space = scanned ? DiskSpace(capacity: inventory.capacity, available: inventory.available) : DiskSpace.read(path: home)
         let early = preferences.cleansWhenLow && LowSpace.isLow(space, preferences) && now >= dockerRetry
+        let wait = preferences.keepHours * 3600, categories = preferences.docker.categories
+        // Every check looks, not only a due one, so a volume used and dropped between runs is noticed.
+        let unused = categories.contains(.volumes) ? try observeDockerVolumes(now: now) : [:]
         // The claim and the run share one lease, so a lease held elsewhere leaves the interval open instead of using it up.
         let lease = try ProcessLease(path: directory.appendingPathComponent("operation.lock").path)
         defer { withExtendedLifetime(lease) {} }
@@ -170,17 +175,27 @@ public actor Engine {
         let docker = docker
         guard try store.dockerDue(now: now, interval: preferences.intervalHours * 3600, early: early,
                                   ready: { docker.daemon() == .ready }) else { return [] }
-        let wait = preferences.keepHours * 3600, categories = preferences.docker.categories
-        // Docker records no time a volume stopped being used, and its creation time says nothing about that. As with
-        // folders (0002), Headroom goes by its own observation: a volume goes once these checks have seen it unused
-        // for the wait. A check that can't list volumes changes no record and removes none.
-        var volumes: Set<String> = []
-        if categories.contains(.volumes), let unused = docker.unusedAnonymousVolumes() {
-            volumes = Set(try store.observeUnusedVolumes(unused, now: now).filter { now.timeIntervalSince($0.value) >= wait }.keys)
-        }
+        let volumes = Set(unused.filter { now.timeIntervalSince($0.value) >= wait }.keys)
         let entries = try record(docker.reclaim(categories, unusedFor: wait, volumes: volumes, now: now), automatic: true)
         if early, entries.isEmpty { dockerRetry = now.addingTimeInterval(Self.lowSpaceBackoff) }
         return entries
+    }
+    /// Docker records no time a volume stopped being used, and its creation time says nothing about that. As with
+    /// folders (0002), Headroom goes by its own observation: a volume goes once these checks have seen it unused for
+    /// the whole wait, without a gap in the watching. A quit, a crash, or checks that couldn't list volumes break that
+    /// and every wait starts over, because a container may have used a volume meanwhile. A stopped daemon doesn't:
+    /// nothing can use a volume then. Returns the unused anonymous volumes and when each was first seen so.
+    private func observeDockerVolumes(now: Date) throws -> [String: Date] {
+        let sleeps = sleeps
+        let unused: [String]?
+        switch docker.daemon() {
+        case .ready:
+            guard let listed = docker.unusedAnonymousVolumes() else { return [:] }
+            unused = listed
+        case .notRunning: unused = nil
+        case .notInstalled, .unreadable: return [:]
+        }
+        return try store.observeUnusedVolumes(unused, now: now) { Self.continuous(seen: $0, now: now, sleeps: sleeps) }
     }
     private func record(_ result: DockerReclaim, automatic: Bool) throws -> [HistoryEntry] {
         let run = UUID().uuidString
