@@ -13,16 +13,18 @@ On the maintainer's Mac on December 3, 2026, the Codex store held 3,261 threads 
 
 ## Decision
 
-The Codex adapter reports a thread as an owner only when the thread speaks for itself:
+A Codex thread that nothing archives is left out only where something else answers for its working directory. "At or above" below means the same directory or one that contains it.
 
-- A helper thread (`thread_source` of `subagent` or `guardian_review`, or a `source` that records a subagent) is not an owner. The thread that started it has its own row and decides.
-- A thread whose `originator` is `T3 Code` is not an owner when T3's store was read successfully in the same capture. T3's settlement, archive, and run state decide, including its child-task lineage. When T3's store is absent, the thread counts as before.
-- Every other thread still needs an explicit archive, as in 0012.
+- A thread whose `originator` is `T3 Code` is left out when a T3 thread record from the same capture sits at or above its directory. That record's settlement, archive, and run state decide, including child-task lineage. A T3 thread the person deleted also answers for the worktree it names, directly or through its parent, because deleting a thread ends it; it is not an owner itself, and a deleted thread known only by its project root answers for nothing, since that root can hold many worktrees.
+- A helper thread (`thread_source` of `subagent` or `guardian_review`, or a `source` that records a subagent) is left out when another Codex thread that is not a helper sits at or above its directory, or, if T3 started the helper, when a T3 record does as above. Codex rarely records a parent a helper can be traced to, so Headroom looks for a thread beside it rather than its parent.
+- Every other thread is an owner, as in 0012, and needs an explicit archive.
 
-Codex stores without these columns are read as before: every thread is an owner.
+When no T3 record answers for a thread T3 started, it counts as an ordinary Codex owner. That happens when T3 isn't installed, when its store is empty or was reset, and when it has no thread for that worktree. A helper with nothing beside it counts the same way. The legacy T3 store (`state.sqlite`) answers for no Codex thread, since it cannot account for delegated runs.
+
+The decision is made per directory after every thread is read, not row by row. A Codex store missing `originator` or `thread_source` is read as before: every thread is an owner.
 
 ## Consequences
 
-A merged, clean T3 worktree becomes ready when T3 settled it after its last use, or after the seven-day default-selection threshold. An unsettled T3 thread still keeps it unchecked. A thread the person started in Codex in the same worktree still has to be archived.
+Every worktree that matched a left-out thread also matches whatever answered for it, so leaving a thread out never removes a worktree's last owner, unless what answered was a deleted T3 thread. A merged, clean worktree becomes ready only when every remaining owner has finished: right away if they finished after its last use, otherwise once it has gone unused for seven days. An unsettled T3 thread, an unarchived thread the person started in Codex, or a T3-started or helper thread that nothing answers for keeps it under "Agent completion unconfirmed" at any age.
 
-This removes evidence that could only ever say "unknown"; it adds no new completion signal. Active sessions are still found through T3 run state, Claude Code registrations, and process observation, none of which this changes. A T3 failure still fails closed for every worktree. Deleting a T3 thread removes its record, so a Codex thread it started then has no owner and the worktree falls back to the age threshold, the same as a worktree with no agent context.
+This removes evidence that could only ever say "unknown" where other evidence covers the same work; it adds no new completion signal. Active sessions are still found through T3 run state, Claude Code registrations, and process observation, none of which this changes. A T3 failure still fails closed for every worktree. A worktree whose only records are a deleted T3 thread and the Codex threads it started has no owner, the same as a worktree with no agent context.
