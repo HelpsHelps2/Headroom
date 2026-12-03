@@ -17,3 +17,4 @@ The following decisions were accepted through the architecture interview on Octo
 Change accepted decisions through a new record explaining the reason, consequences, and migration. Preserve superseded records so contributors can understand earlier constraints.
 
 - [0012 Reviewed worktree eligibility and optional agent context](0012-agent-aware-worktree-review.md)
+- [0013 Delegated Codex sessions follow their owner](0013-delegated-codex-sessions.md) (narrows the Codex adapter in 0012)
