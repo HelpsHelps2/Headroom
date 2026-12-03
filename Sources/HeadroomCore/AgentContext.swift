@@ -55,7 +55,12 @@ public struct AgentContextReader: Sendable {
     public init(home: String = FileManager.default.homeDirectoryForCurrentUser.path) { self.home = home }
     public func capture() -> AgentContext {
         var result = AgentContext()
-        for (name, read) in [("T3", t3), ("Codex", codex), ("Claude Code", claude)] {
+        // T3 is read first: Codex sessions it started follow its record only when that record could be read.
+        var t3Readable = false
+        do {
+            if let sessions = try t3() { result.sessions += sessions; t3Readable = true }
+        } catch { result.failures.append("Couldn't inspect T3 session metadata") }
+        for (name, read) in [("Codex", { try codex(t3Readable: t3Readable) }), ("Claude Code", claude)] {
             do { result.sessions += try read() }
             catch { result.failures.append("Couldn't inspect \(name) session metadata") }
         }
@@ -77,11 +82,12 @@ public struct AgentContextReader: Sendable {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
-    private func t3() throws -> [AgentContext.Session] {
+    /// Nil when T3 isn't installed, so nothing can be attributed to it.
+    private func t3() throws -> [AgentContext.Session]? {
         let base = home + "/.t3/userdata/"
         let modern = try exists(base + "statev2.sqlite")
         let path = base + (modern ? "statev2.sqlite" : "state.sqlite")
-        guard try exists(path) else { return [] }
+        guard try exists(path) else { return nil }
         let db = try MetadataDatabase(path)
         if !modern {
             // Older installations still expose explicit settlement, but cannot attest to all delegated runs.
@@ -120,14 +126,24 @@ public struct AgentContextReader: Sendable {
                          finishedAt: date(row[4] ?? row[3]), id: row[0])
         }
     }
-    private func codex() throws -> [AgentContext.Session] {
+    private func codex(t3Readable: Bool) throws -> [AgentContext.Session] {
         let directory = (home == FileManager.default.homeDirectoryForCurrentUser.path ? ProcessInfo.processInfo.environment["CODEX_HOME"] : nil) ?? home + "/.codex"
         guard try exists(directory) else { return [] }
         let names = try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0.hasPrefix("state_") && $0.hasSuffix(".sqlite") }
         guard let name = names.sorted(by: { $0.compare($1, options: .numeric) == .orderedDescending }).first else { return [] }
-        return try MetadataDatabase(directory + "/" + name).rows("SELECT cwd, archived, archived_at, id FROM threads").map { row in
-            .init(path: try canonical(row[0] ?? ""), provider: "Codex", state: row[1] == "1" ? .finished : .unknown,
-                  finishedAt: row[2].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }, id: row[3])
+        let db = try MetadataDatabase(directory + "/" + name)
+        // Older Codex stores don't record who started a thread. Without that, every thread counts as its own owner.
+        let columns = Set(try db.rows("SELECT name FROM pragma_table_info('threads')").compactMap { $0[0] })
+        func column(_ name: String) -> String { columns.contains(name) ? name : "NULL" }
+        let rows = try db.rows("SELECT cwd, archived, archived_at, id, \(column("originator")), \(column("thread_source")), \(column("source")) FROM threads")
+        return try rows.compactMap { row in
+            // Codex never archives these, so counting them would leave completion unknown forever.
+            // A helper thread (review guardian, spawned subagent) belongs to the thread that started it, which has its own row.
+            if ["subagent", "guardian_review"].contains(row[5] ?? "") || (row[6] ?? "").hasPrefix("{\"subagent\"") { return nil }
+            // A thread T3 started is one of T3's provider sessions. T3's settlement and run state speak for it.
+            if t3Readable, row[4] == "T3 Code" { return nil }
+            return .init(path: try canonical(row[0] ?? ""), provider: "Codex", state: row[1] == "1" ? .finished : .unknown,
+                         finishedAt: row[2].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }, id: row[3])
         }
     }
     private func claude() throws -> [AgentContext.Session] {

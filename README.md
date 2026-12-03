@@ -61,7 +61,7 @@ If any check can't finish, the worktree stays.
 Optional local integrations add context; no agent app is required:
 
 - **T3 Code:** reads settlement/archive metadata and run state, including child tasks and all threads sharing a worktree. Older database layouts provide context without claiming completion.
-- **Codex:** reads thread working directories and explicit archive timestamps from its local state database. An unarchived thread is not assumed finished. Live process checks still apply to archived threads.
+- **Codex:** reads thread working directories and explicit archive timestamps from its local state database. An unarchived thread is not assumed finished. Threads that T3 Code started follow T3's record instead, and review guardians and spawned subagents follow the thread that started them, because nothing ever archives those. Live process checks still apply to archived threads.
 - **Claude Code:** reads local session registration files and checks their processes. Idle but live sessions protect their worktrees; stale registration files do not establish completion. Claude has no completion signal used by this adapter.
 
 Headroom reads only metadata, not conversations or credentials, and never modifies agent databases. It supports standard local locations plus `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Missing integrations are optional; unreadable or unsupported installed metadata keeps cleanup blocked until inspection succeeds. Unknown completion starts the worktree unchecked. Worktrees with other ignored files also remain unchecked. Agent context is read again before deletion. Automatic build-output cleanup retains its configured inactivity wait; agent completion never authorizes automatic whole-worktree removal.

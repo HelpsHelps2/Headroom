@@ -47,6 +47,62 @@ final class AgentContextTests: XCTestCase {
         XCTAssertTrue(context.completion(tree.path, since: .distantPast))
         XCTAssertFalse(context.completion(tree.path, since: .distantFuture))
     }
+    /// The columns current Codex stores use to say who started a thread. `rows` are `(id, archived, originator, thread_source, source)`.
+    func codex(_ f: RepositoryFixture, cwd: String, rows: [(String, Int, String, String, String)]) throws {
+        var sql = "CREATE TABLE threads(cwd TEXT,archived INTEGER,archived_at INTEGER,id TEXT,originator TEXT,thread_source TEXT,source TEXT);"
+        for row in rows {
+            sql += "INSERT INTO threads VALUES('\(cwd)',\(row.1),\(row.1 == 1 ? "1794830400" : "NULL"),'\(row.0)','\(row.2)','\(row.3)','\(row.4)');"
+        }
+        try database(f, ".codex/state_5.sqlite", sql)
+    }
+    func testCodexSessionsStartedByT3FollowT3Settlement() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try t3(f, records: [["id": "parent", "worktreePath": tree.path, "settledOverride": "settled", "settledAt": "2099-01-01T00:00:00Z"]])
+        // T3 never archives the Codex threads it starts, and Codex never archives its review guardians.
+        try codex(f, cwd: tree.path, rows: [
+            ("provider-session", 0, "T3 Code", "", "vscode"),
+            ("guardian", 0, "T3 Code", "guardian_review", #"{"subagent":{"other":"guardian"}}"#),
+        ])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertTrue(context.failures.isEmpty)
+        XCTAssertEqual(context.summary(tree.path), "T3 finished")
+        XCTAssertTrue(context.completion(tree.path, since: .distantPast))
+        let engine = try Engine(directory: f.state, home: f.home.path, activity: { .init(paths: []) },
+                                pullRequests: .init(provider: { _ in [] }), agents: { AgentContextReader(home: f.home.path).capture() })
+        let statuses = try await f.survey(engine)
+        XCTAssertEqual(statuses[tree.path]?.verdict, .ready)
+    }
+    func testCodexSessionsStartedByT3StillWaitForT3ToSettle() throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try t3(f, records: [["id": "parent", "worktreePath": tree.path]])
+        try codex(f, cwd: tree.path, rows: [("provider-session", 0, "T3 Code", "", "vscode")])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertEqual(context.summary(tree.path), "T3 completion unconfirmed")
+        XCTAssertFalse(context.completion(tree.path, since: .distantPast))
+    }
+    func testCodexSessionsStartedByT3CountOnTheirOwnWhenT3RecordsAreGone() throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try codex(f, cwd: tree.path, rows: [("provider-session", 0, "T3 Code", "", "vscode")])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertEqual(context.summary(tree.path), "Codex completion unconfirmed")
+        XCTAssertFalse(context.completion(tree.path, since: .distantPast))
+    }
+    func testCodexHelperThreadsFollowTheThreadThatStartedThem() throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        let helpers = [
+            ("guardian", 0, "Codex Desktop", "guardian_review", #"{"subagent":{"other":"guardian"}}"#),
+            ("spawned", 0, "", "subagent", #"{"subagent":{"thread_spawn":{"parent_thread_id":"mine","depth":1}}}"#),
+            ("older-guardian", 0, "", "", #"{"subagent":{"other":"guardian"}}"#),
+        ]
+        try codex(f, cwd: tree.path, rows: [("mine", 1, "Codex Desktop", "user", "vscode")] + helpers)
+        var context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertEqual(context.matching(tree.path).map(\.id), ["mine"])
+        XCTAssertTrue(context.completion(tree.path, since: .distantPast))
+        // The person's own thread still has to be archived, whoever else worked alongside it.
+        try database(f, ".codex/state_5.sqlite", "UPDATE threads SET archived=0,archived_at=NULL WHERE id='mine';")
+        context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertFalse(context.completion(tree.path, since: .distantPast))
+    }
     func testUnsupportedInstalledSchemaIsNotInactivity() throws {
         let f = try RepositoryFixture()
         try database(f, ".codex/state_999.sqlite", "CREATE TABLE changed_schema(id TEXT);")
