@@ -132,6 +132,17 @@ final class StateStore {
         try update("DELETE FROM observation WHERE seen < ?", ["\(now.addingTimeInterval(-90 * 86400).timeIntervalSince1970)"])
         try execute("DELETE FROM observation WHERE path IN (SELECT path FROM observation ORDER BY seen DESC LIMIT -1 OFFSET 100000)")
     }
+    /// Docker keeps its own interval, so a day with no stale folders doesn't hold it back. As with folders, turning it on
+    /// starts the interval and removes nothing. `early` lets low space skip the rest of an interval that has started.
+    /// `ready` is asked only once the interval allows a run; while it says no, the claim waits for the next check.
+    func dockerDue(now: Date, interval: TimeInterval, early: Bool, ready: () -> Bool) throws -> Bool {
+        let old = try scalar("SELECT value FROM settings WHERE id='lastDocker'").flatMap(Double.init)
+        if let old, !early, now.timeIntervalSince1970 >= old, now.timeIntervalSince1970 - old < interval { return false }
+        guard old == nil || ready() else { return false }
+        try update("INSERT OR REPLACE INTO settings VALUES ('lastDocker',?)", ["\(now.timeIntervalSince1970)"])
+        return old != nil
+    }
+    func forgetDocker() throws { try execute("DELETE FROM settings WHERE id='lastDocker'") }
     /// Claims a scheduled run when the interval has passed and something is `ready`. Without anything ready the claim waits.
     func scheduleStarted() throws -> Bool { try scalar("SELECT value FROM settings WHERE id='lastSchedule'") != nil }
     func scheduleDue(now: Date, interval: TimeInterval, ready: Bool) throws -> Bool {

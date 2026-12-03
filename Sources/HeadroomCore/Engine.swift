@@ -9,11 +9,13 @@ public actor Engine {
     private var inventory = Inventory.empty
     private let discovery = DiscoveryCache()
     private let inspector: WorktreeInspector
+    private let docker: Docker
     private var worktrees: [WorktreeStatus] = []
     /// Times the Mac slept while this process kept running. Nothing can use a folder then, so these do not break observation.
     private var sleeps: [DateInterval] = []
     /// A low-space run that removed nothing is not retried every check, which would only fill History with the same skips.
     private var lowSpaceRetry: Date = .distantPast
+    private var dockerRetry: Date = .distantPast
     static let lowSpaceBackoff: TimeInterval = 3600
     /// Longest unobserved awake stretch that keeps an observation continuous.
     static let gapLimit: TimeInterval = 600
@@ -23,8 +25,10 @@ public actor Engine {
                 activity: @escaping @Sendable () -> ActivitySnapshot = { ActivitySnapshot.capture() },
                 clock: @escaping @Sendable () -> Date = { Date() },
                 pullRequests: PullRequestCache = PullRequestCache(),
-                agents: (@Sendable () -> AgentContext)? = nil) throws {
+                agents: (@Sendable () -> AgentContext)? = nil,
+                docker: Docker? = nil) throws {
         self.directory = directory; self.store = try StateStore(directory: directory)
+        self.docker = docker ?? Docker(home: home)
         let contexts: @Sendable () -> AgentContext = agents ?? { AgentContextReader(home: home).capture() }
         self.scanner = Scanner(home: home)
         self.activityProvider = {
@@ -93,6 +97,9 @@ public actor Engine {
     /// Cleans what automatic cleanup may remove, at most once per interval. A check with nothing ready does not use up
     /// the interval, so output that becomes idle later is cleaned at the next check instead of a full interval later.
     public func runScheduleIfDue() throws -> [HistoryEntry] {
+        try cleanOutputIfDue() + cleanDockerIfDue()
+    }
+    private func cleanOutputIfDue() throws -> [HistoryEntry] {
         let preferences = try store.preferences(), now = clock()
         guard preferences.scheduled, !preferences.paused else { return [] }
         let eligible = inventory.artifacts.filter { $0.eligibleForAutomaticCleanup(in: preferences, now: now) }
@@ -123,6 +130,46 @@ public actor Engine {
         defer { withExtendedLifetime(lease) {} }
         return try store.scheduleDue(now: clock(), interval: interval, ready: ready)
     }
+    // MARK: Docker
+
+    /// Read-only, and off the actor: Docker can take seconds to answer.
+    public nonisolated func dockerReport() -> DockerReport { docker.report() }
+    /// A person's own cleanup: the categories their settings include, without the automatic wait.
+    public func reclaimDocker() throws -> [HistoryEntry] {
+        let preferences = try store.preferences()
+        guard docker.report().state == .ready else { throw HeadroomError.message("Docker isn't running, so there is nothing to clean.") }
+        return try reclaimDocker(preferences.docker.categories, unusedFor: nil, automatic: false)
+    }
+    private func cleanDockerIfDue() throws -> [HistoryEntry] {
+        let preferences = try store.preferences(), now = clock()
+        guard preferences.cleansDockerAutomatically else {
+            // Turning it back on later starts a fresh interval instead of cleaning at once.
+            try store.forgetDocker()
+            return []
+        }
+        let space = DiskSpace(capacity: inventory.capacity, available: inventory.available)
+        let early = preferences.cleansWhenLow && LowSpace.isLow(space, preferences) && now >= dockerRetry
+        // A stopped Docker doesn't use up the interval: the first check after it starts cleans.
+        let docker = docker
+        guard try store.dockerDue(now: now, interval: preferences.intervalHours * 3600, early: early,
+                                  ready: { docker.report().state == .ready }) else { return [] }
+        let entries = try reclaimDocker(preferences.docker.categories, unusedFor: preferences.keepHours * 3600, automatic: true)
+        if early, entries.isEmpty { dockerRetry = now.addingTimeInterval(Self.lowSpaceBackoff) }
+        return entries
+    }
+    private func reclaimDocker(_ categories: Set<DockerCategory>, unusedFor: TimeInterval?, automatic: Bool) throws -> [HistoryEntry] {
+        let lease = try ProcessLease(path: directory.appendingPathComponent("operation.lock").path)
+        defer { withExtendedLifetime(lease) {} }
+        let run = UUID().uuidString, freed = docker.reclaim(categories, unusedFor: unusedFor, now: clock())
+        let entries = DockerCategory.allCases.compactMap { category -> HistoryEntry? in
+            guard let bytes = freed[category] else { return nil }
+            return .init(id: UUID().uuidString, date: clock(), path: HistoryEntry.dockerPrefix + category.title, outcome: "Cleaned",
+                         detail: "Removed with Docker's own cleanup. Named volumes were kept.", bytes: bytes, run: run, automatic: automatic)
+        }
+        for entry in entries { try store.record(entry) }
+        return entries
+    }
+
     // MARK: Whole worktrees
 
     /// Applies the worktree rules to everything the last scan found. Read-only, and off the actor so scans can continue meanwhile.

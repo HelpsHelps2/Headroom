@@ -119,6 +119,10 @@ final class AppModel {
     var repository: String?
     var worktreeFilter: WorktreeFilter = .all
     var confirmingSchedule = false
+    /// Nil until Docker has answered once. Not installed hides the Settings section.
+    var docker: DockerReport?
+    var confirmingDocker = false
+    var cleaningDocker = false
     var copied = false
     var suggestions: [FolderSuggestion] = []
     var chosenSuggestions: Set<String> = []
@@ -400,6 +404,7 @@ final class AppModel {
     }
 
     func windowOpened() {
+        refreshDocker()
         if !demo { Task { notificationProblem = await LowSpaceNotifier.shared.problem } }
         guard !demo, !scanning, Date().timeIntervalSince(inventory.scannedAt) > 120 else { return }
         Task { await scan() }
@@ -732,6 +737,36 @@ final class AppModel {
     func setKeepHours(_ hours: Double) { preferences.keepHours = hours; Task { await persist(); await scan() } }
     func setInterval(_ hours: Double) { preferences.intervalHours = hours; Task { await persist() } }
     func togglePaused() { preferences.paused.toggle(); Task { await persist(); restartTimer() } }
+
+    // MARK: Docker
+
+    /// What a cleanup would remove under the current settings.
+    var dockerBytes: Int64 { docker?.bytes(preferences.docker.categories) ?? 0 }
+    /// The confirmation's list: every category that will go, with its size.
+    var dockerSummary: String {
+        guard let docker else { return "" }
+        let lines = DockerCategory.allCases.filter { preferences.docker.categories.contains($0) && docker.bytes($0) > 0 }
+            .map { "\($0.title): \(Format.bytes(docker.bytes($0)))" }
+        return lines.joined(separator: "\n") + "\n\nDocker removes these itself and they can't be restored. Named volumes and anything a container uses stay."
+    }
+    func refreshDocker() {
+        guard let engine, !demo, !cleaningDocker else { return }
+        Task { docker = await Task.detached(priority: .utility) { engine.dockerReport() }.value }
+    }
+    func toggleDockerAutomatic() { preferences.docker.automatic.toggle(); Task { await persist() } }
+    func toggleDockerThorough() { preferences.docker.thorough.toggle(); Task { await persist() } }
+    func cleanDocker() {
+        guard !cleaningDocker else { return }
+        if demo { docker?.reclaimable = [:]; return }
+        guard let engine else { return }
+        cleaningDocker = true
+        Task {
+            do { _ = try await engine.reclaimDocker() } catch { self.error = error.localizedDescription }
+            cleaningDocker = false
+            await reload()
+            refreshDocker()
+        }
+    }
     func setLowSpace(_ gigabytes: Double) { preferences.lowSpaceGB = gigabytes; Task { await persist() } }
     func toggleCleansWhenLow() { preferences.cleansWhenLow.toggle(); Task { await persist() } }
 

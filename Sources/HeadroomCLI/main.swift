@@ -4,20 +4,26 @@ import HeadroomCore
 @main
 struct HeadroomCLI {
     static let usage = """
-    headroom-cli scan [folder ...] | worktrees [folder ...] | history | clean --yes [--now] /absolute/project/node_modules ...
+    headroom-cli scan [folder ...] | worktrees [folder ...] | history | docker [--yes] | clean --yes [--now] /absolute/project/node_modules ...
     Read-only by default. `worktrees` reports which whole worktrees can go and why the others stay; removing them happens in the app. Uses the same protections and state as the Mac app.
     --now also removes output written within the keep window. Every other protection still applies.
+    `docker` reports what Docker can give back; `docker --yes` removes the categories your settings include. Named volumes are never removed.
     Set HEADROOM_STATE_DIR to use a separate inventory database.
     """
 
     static func main() async {
         do {
             let args = Array(CommandLine.arguments.dropFirst())
-            guard let command = args.first, ["scan", "worktrees", "history", "clean"].contains(command) else { print(usage); return }
+            guard let command = args.first, ["scan", "worktrees", "history", "docker", "clean"].contains(command) else { print(usage); return }
             let engine = try Engine()
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
             if command == "history" {
                 print(String(decoding: try encoder.encode(await engine.history()), as: UTF8.self)); return
+            }
+            if command == "docker" {
+                guard args.dropFirst().allSatisfy({ $0 == "--yes" }) else { print(usage); return }
+                let result: any Encodable = args.contains("--yes") ? try await engine.reclaimDocker() : engine.dockerReport()
+                print(String(decoding: try encoder.encode(result), as: UTF8.self)); return
             }
             if command == "scan" || command == "worktrees", args.count > 1 {
                 var preferences = try await engine.preferences()

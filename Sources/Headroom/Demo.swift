@@ -11,6 +11,9 @@ enum Demo {
         preferences.roots = [.init(path: code, automatic: true), .init(path: trees, automatic: true)]
         preferences.scheduled = true
         model.preferences = preferences
+        model.docker = .init(state: .ready, reclaimable: [DockerCategory.volumes.rawValue: 7_217_000_000, DockerCategory.images.rawValue: 412_000_000,
+                                                          DockerCategory.buildCache.rawValue: 1_840_000_000, DockerCategory.unusedImages.rawValue: 3_956_000_000],
+                             namedVolumes: 1_268_000_000)
 
         var inode: UInt64 = 0
         func tree(_ repo: String, _ folder: String, branch: String?, main: Bool = false, changed: Int = 0) -> WorktreeInfo {

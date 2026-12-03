@@ -98,6 +98,12 @@ private struct Screens: View {
         .alert("Headroom", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
+        .alert("Clean up Docker?", isPresented: $model.confirmingDocker) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove \(Format.bytes(model.dockerBytes))", role: .destructive) { model.cleanDocker() }
+        } message: {
+            Text(model.dockerSummary)
+        }
         .alert("Clean automatically?", isPresented: $model.confirmingSchedule) {
             Button("Cancel", role: .cancel) {}
             Button("Turn On", role: .destructive) { model.setSchedule(true) }

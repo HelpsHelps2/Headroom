@@ -4,6 +4,9 @@
 
 - Merged worktrees that T3 Code ran Codex in are offered for removal once T3 settles them. Headroom used to wait for Codex to archive every thread in the worktree, which T3 never does for the sessions it starts, so these worktrees stayed under "Agent completion unconfirmed" indefinitely.
 - Codex review guardians and spawned subagents no longer count as separate owners of a worktree. Codex never archives them. The thread that started them still has to be archived, unless T3 started it.
+- Docker cleanup. When Docker is installed, Settings shows how much space untagged images, unused anonymous volumes, and unused build cache are holding, and **Clean…** removes them after a confirmation that lists each kind with its size. Stopped containers and tagged images no container uses are included only if you turn that on. Named volumes are never removed.
+- **Clean with automatic cleanup**, off by default, adds Docker to the automatic schedule. It runs at most as often as folder cleanup, leaves anything newer than the unused wait, and stops when automatic cleanup is off or paused. Headroom never starts Docker.
+- `headroom-cli docker` reports what Docker can give back, and `headroom-cli docker --yes` removes it.
 
 ## 0.6.2
 

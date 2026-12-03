@@ -4,7 +4,7 @@
 [![CI](https://github.com/HelpsHelps2/Headroom/actions/workflows/ci.yml/badge.svg)](https://github.com/HelpsHelps2/Headroom/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/HelpsHelps2/Headroom)](https://github.com/HelpsHelps2/Headroom/releases/latest)
 
-Headroom finds stale build output across your repositories and agent worktrees and gives the space back. It removes `node_modules` and Cargo `target` folders from worktrees nobody is using, and leaves source, branches, lockfiles, and shared compiler and package caches alone. It can also remove whole worktrees whose work is already merged, always after your review.
+Headroom finds stale build output across your repositories and agent worktrees and gives the space back. It removes `node_modules` and Cargo `target` folders from worktrees nobody is using, and leaves source, branches, lockfiles, and shared compiler and package caches alone. It can also remove whole worktrees whose work is already merged, always after your review, and clean up Docker data nothing uses.
 
 It is a native Mac menu bar utility with one narrow window: a disk ring, one button, and a review of exactly what will be deleted.
 
@@ -69,6 +69,18 @@ Headroom reads only metadata, not conversations or credentials, and never modifi
 
 Removal runs `git worktree remove` without `--force`, after applying every rule again. The branch and commits stay, and History has a **Restore** button that recreates the worktree. If nothing else holds a commit, Headroom keeps it with a private `refs/headroom/restore/` ref. Ignored files can't be restored. `.env` and `.env.*` files don't block removal, but the review names them. Build output and test results don't block it either. Other ignored files, such as screenshots, leave the worktree unchecked until you choose it.
 
+## Docker
+
+Containers that agents start for databases and tests leave data inside Docker's disk image, where a folder scan can't see it. When a `docker` command is installed, Settings shows how much of it nothing uses, and **Clean…** removes it after a confirmation that lists each kind with its size.
+
+- **Included:** untagged images, anonymous volumes no container uses, and unused build cache.
+- **Only if you turn it on:** stopped containers, whose own files go with them, and tagged images no container uses, which are pulled or built again when needed.
+- **Never:** named volumes, which usually hold a database, and anything a container is using. Headroom never starts Docker, and cleans nothing while it is stopped.
+
+**Clean with automatic cleanup** is off by default. With it on, Docker follows the automatic schedule: at most once per **Clean at most every**, leaving anything newer than **Clean when unused for**, and not at all while automatic cleanup is off or paused. Turning it on starts the interval and removes nothing.
+
+Headroom removes through `docker` itself, so Docker decides what is unused at that moment. These removals can't be restored. Docker Desktop returns the freed space to macOS when it next compacts its disk image, so free space can lag behind History.
+
 ## Using it
 
 - **Scanning:** the arrow at the top left spins while Headroom scans. Click it, or press ⌘R, to scan now.
@@ -92,14 +104,15 @@ The bundled `headroom-cli` uses the same inventory, protections, and history as 
 dist/Headroom.app/Contents/MacOS/headroom-cli scan
 dist/Headroom.app/Contents/MacOS/headroom-cli worktrees
 dist/Headroom.app/Contents/MacOS/headroom-cli history
+dist/Headroom.app/Contents/MacOS/headroom-cli docker
 dist/Headroom.app/Contents/MacOS/headroom-cli clean --yes /absolute/path/node_modules /absolute/path/target
 ```
 
-`scan [folder ...]` replaces the watched folders with manual-only ones. `worktrees [folder ...]` does the same and reports each worktree's verdict and reason; removing them happens in the app. Set `HEADROOM_STATE_DIR` to use a separate database, for example to inspect folders read-only without changing the app's settings.
+`scan [folder ...]` replaces the watched folders with manual-only ones. `worktrees [folder ...]` does the same and reports each worktree's verdict and reason; removing them happens in the app. `docker` reports what Docker can give back, and `docker --yes` removes the kinds your settings include. Set `HEADROOM_STATE_DIR` to use a separate database, for example to inspect folders read-only without changing the app's settings.
 
 ## Limits
 
-Protection is observation-based and best effort: a build can start after the final check. Unknown or incomplete observations always keep a folder. Only `node_modules` and Cargo `target` are supported; SwiftPM `.build`, Xcode DerivedData, `.next`, and `dist` are deferred. A brand-new untracked `package.json` is found once something is staged or committed in that worktree.
+Protection is observation-based and best effort: a build can start after the final check. Unknown or incomplete observations always keep a folder. Only `node_modules`, Cargo `target`, and Docker data are supported; SwiftPM `.build`, Xcode DerivedData, `.next`, and `dist` are deferred. A brand-new untracked `package.json` is found once something is staged or committed in that worktree.
 
 Local builds are ad-hoc signed; releases are Developer ID signed and notarized ([Releasing](docs/releasing.md)). Open at login needs the app installed in Applications. The separate authenticated XPC worker described in the architecture is not implemented; the app's engine and the CLI share one core and exclude each other with a file lease.
 

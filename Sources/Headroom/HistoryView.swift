@@ -108,6 +108,7 @@ struct HistoryView: View {
 
     private func summary(_ run: SweepRun) -> String {
         let worktrees = run.entries.contains { $0.restore != nil }
+        if run.entries.allSatisfy({ $0.path.hasPrefix(HistoryEntry.dockerPrefix) }) { return "Docker · \(run.cleaned.count) \(run.cleaned.count == 1 ? "kind" : "kinds") of unused data" }
         return "\(run.cleaned.count) \(worktrees ? "worktrees" : "folders") · \(run.skipped.count) skipped\(run.skipped.isEmpty || worktrees ? "" : ", active")"
     }
 

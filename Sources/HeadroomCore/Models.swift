@@ -22,6 +22,7 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var lowSpaceGB: Double = 50
     /// Lets low space start a cleanup before the interval is up. Same folders, wait, and protections as any automatic run.
     public var cleansWhenLow: Bool = false
+    public var docker = DockerPreferences()
     public init() {}
     /// Settings saved before the low-space options existed have no value for them.
     public init(from decoder: Decoder) throws {
@@ -34,7 +35,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         paused = try values.decode(Bool.self, forKey: .paused)
         lowSpaceGB = try values.decodeIfPresent(Double.self, forKey: .lowSpaceGB) ?? 50
         cleansWhenLow = try values.decodeIfPresent(Bool.self, forKey: .cleansWhenLow) ?? false
+        docker = try values.decodeIfPresent(DockerPreferences.self, forKey: .docker) ?? .init()
     }
+    /// Docker follows automatic cleanup: its switch does nothing while that is off or paused.
+    public var cleansDockerAutomatically: Bool { scheduled && !paused && docker.automatic }
     /// Automatic cleanup is on, but no watched folder allows it, so it can never remove anything.
     public var automaticHasNoFolders: Bool { scheduled && !roots.isEmpty && !roots.contains(where: \.automatic) }
     public func allowsAutomaticCleanup(in root: String) -> Bool {
@@ -159,6 +163,8 @@ public struct HistoryEntry: Codable, Identifiable, Sendable {
     public var automatic: Bool
     /// Set when this entry removed a whole worktree.
     public var restore: WorktreeRestore?
+    /// Docker data has no folder, so its entries carry this label where a path would be.
+    public static let dockerPrefix = "Docker · "
     public init(id: String, date: Date, path: String, outcome: String, detail: String, bytes: Int64, run: String, automatic: Bool, restore: WorktreeRestore? = nil) {
         self.id = id; self.date = date; self.path = path; self.outcome = outcome
         self.detail = detail; self.bytes = bytes; self.run = run; self.automatic = automatic; self.restore = restore
