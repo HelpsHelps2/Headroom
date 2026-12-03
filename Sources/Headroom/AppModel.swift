@@ -394,9 +394,10 @@ final class AppModel {
         ticking += 1
         defer { ticking -= 1 }
         Updates.shared.installIfIdle()
-        guard !busy, !scanning, !preferences.roots.isEmpty else { return }
+        guard !busy, !scanning else { return }
+        // Docker's schedule needs no watched folder. Without one, `scan` does nothing.
         await scan()
-        guard preferences.scheduled, !preferences.paused, let engine else { return }
+        guard preferences.scheduled, !preferences.paused, !preferences.roots.isEmpty || preferences.docker.automatic, let engine else { return }
         do {
             let entries = try await engine.runScheduleIfDue()
             if !entries.isEmpty { await reload(); await scan() }

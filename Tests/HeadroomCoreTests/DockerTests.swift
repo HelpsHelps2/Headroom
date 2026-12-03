@@ -242,6 +242,17 @@ final class DockerTests: XCTestCase {
         XCTAssertTrue(fake.removals.isEmpty, "at most once per interval")
     }
 
+    func testAutomaticCleanupNeedsNoWatchedFolder() async throws {
+        let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+        var p = automatic(f); p.roots = []
+        try await engine.save(p)
+        // Without folders the app has nothing to scan and only runs the schedule.
+        _ = try await engine.runScheduleIfDue()
+        var entries: [HistoryEntry] = []
+        for _ in 0..<12 { clock.advance(300); entries += try await engine.runScheduleIfDue() }
+        XCTAssertEqual(entries.map(\.path), ["Docker · Untagged images", "Docker · Unused anonymous volumes", "Docker · Build cache"])
+    }
+
     func testDockerFollowsAutomaticCleanup() async throws {
         let changes: [(inout Preferences) -> Void] = [{ $0.scheduled = false }, { $0.paused = true }, { $0.docker.automatic = false }]
         for change in changes {
