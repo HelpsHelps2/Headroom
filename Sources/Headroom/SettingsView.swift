@@ -67,6 +67,7 @@ struct SettingsView: View {
                         }
                         .padding(.vertical, 3)
                     }
+                    if let docker = model.docker, docker.state != .notInstalled { dockerCard(docker) }
                     SectionLabel(text: "Low disk space").padding(.top, 10)
                     Card {
                         VStack(alignment: .leading, spacing: 10) {
@@ -111,6 +112,50 @@ struct SettingsView: View {
                 .padding(14)
             }
             .scrollIndicators(.never)
+        }
+        // Only here: the report makes Docker measure every volume, which isn't worth doing each time the window opens.
+        .onAppear { model.refreshDocker() }
+    }
+
+    @ViewBuilder private func dockerCard(_ docker: DockerReport) -> some View {
+        let running = docker.state == .ready, bytes = model.dockerBytes
+        SectionLabel(text: "Docker").padding(.top, 10)
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(running ? "\(Format.bytes(bytes)) unused" : docker.state == .unreadable ? "Docker didn't report its disk use" : "Docker isn't running")
+                            .font(.sans(12, .medium))
+                        Text(docker.state == .unreadable ? "It couldn't be reached, or its answer was late or unreadable. Nothing is cleaned until it reports."
+                             : !running ? "Headroom never starts it. Nothing is cleaned while it's stopped."
+                             : model.preferences.docker.thorough ? "Everything Docker reports unused, except named volumes"
+                             : "Untagged images, anonymous volumes, and build cache nothing uses")
+                            .font(.sans(10.5)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button { model.requestDockerClean() } label: {
+                        Text(model.cleaningDocker ? "Cleaning…" : "Clean…")
+                            .font(.sans(11.5, .semibold)).foregroundStyle(theme.accent).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .disabled(!running || bytes == 0 || model.cleaningDocker)
+                    .opacity(running && bytes > 0 ? 1 : 0.5)
+                }
+                setting("Clean with automatic cleanup", detail: model.preferences.scheduled
+                        ? "Same schedule, after \(Format.hours(model.preferences.keepHours)) unused"
+                        : "Needs Clean automatically") {
+                    Switch(isOn: model.preferences.docker.automatic, label: "Clean Docker with automatic cleanup") { model.requestDockerAutomatic() }
+                }
+                .disabled(!model.preferences.scheduled).opacity(model.preferences.scheduled ? 1 : 0.5)
+                setting("Include containers and images", detail: "Stopped containers lose their own files. Unused images are pulled or built again.") {
+                    Switch(isOn: model.preferences.docker.thorough, label: "Include stopped containers and unused images") { model.toggleDockerThorough() }
+                }
+                Text(docker.namedVolumes > 0
+                     ? "Named volumes are never removed. \(Format.bytes(docker.namedVolumes)) of them are unused right now."
+                     : "Named volumes are never removed.")
+                    .font(.sans(10.5)).foregroundStyle(theme.muted)
+            }
+            .padding(.vertical, 3)
         }
     }
 

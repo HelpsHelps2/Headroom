@@ -108,6 +108,7 @@ struct HistoryView: View {
 
     private func summary(_ run: SweepRun) -> String {
         let worktrees = run.entries.contains { $0.restore != nil }
+        if run.entries.allSatisfy({ $0.path.hasPrefix(HistoryEntry.dockerPrefix) }) { return "Docker · \(run.cleaned.count) \(run.cleaned.count == 1 ? "kind" : "kinds") of unused data" }
         return "\(run.cleaned.count) \(worktrees ? "worktrees" : "folders") · \(run.skipped.count) skipped\(run.skipped.isEmpty || worktrees ? "" : ", active")"
     }
 
@@ -124,7 +125,9 @@ struct HistoryView: View {
                             .font(.sans(11)).foregroundStyle(run.skipped.isEmpty ? theme.muted : theme.accent)
                     }
                     Spacer()
-                    Text(Format.bytes(run.bytes)).font(.mono(12, .medium)).monospacedDigit()
+                    // A Docker removal is recorded even when Docker gave no size for it. "0.0 GB" would read as nothing removed.
+                    Text(run.bytes == 0 && run.cleaned.contains(where: { $0.detail == HistoryEntry.dockerUnsized }) ? "size unknown" : Format.bytes(run.bytes))
+                        .font(.mono(12, .medium)).monospacedDigit()
                     Image(systemName: "chevron.right").font(.sans(9, .semibold)).foregroundStyle(theme.dim)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
@@ -139,7 +142,10 @@ struct HistoryView: View {
                                 .foregroundStyle(entry.outcome == "Cleaned" ? theme.muted : theme.accent).frame(width: 10)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(Format.home(entry.path)).lineLimit(1).truncationMode(.head)
-                                if entry.outcome != "Cleaned" {
+                                if entry.detail == HistoryEntry.dockerUnsized {
+                                    Text(entry.bytes > 0 ? "At least this much. Docker didn't report the size of all of it." : "Docker didn't report its size.")
+                                        .foregroundStyle(theme.dim).fixedSize(horizontal: false, vertical: true)
+                                } else if entry.outcome != "Cleaned" {
                                     Text(entry.restore == nil ? Reason.short(entry.detail) : entry.detail).foregroundStyle(theme.dim).italic()
                                 } else if entry.restore != nil {
                                     Text(entry.detail).foregroundStyle(theme.dim).fixedSize(horizontal: false, vertical: true)

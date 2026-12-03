@@ -119,6 +119,16 @@ final class AppModel {
     var repository: String?
     var worktreeFilter: WorktreeFilter = .all
     var confirmingSchedule = false
+    /// Nil until Docker has answered once. Not installed hides the Settings section.
+    var docker: DockerReport?
+    /// When the last report arrived, so opening Settings repeatedly doesn't make Docker measure every volume each time.
+    private var dockerReadAt: Date?
+    private var readingDocker = false
+    var confirmingDocker = false
+    /// The kinds the open confirmation lists. Exactly these are cleaned when it is accepted.
+    var dockerConfirmed: Set<DockerCategory> = []
+    var confirmingDockerAutomatic = false
+    var cleaningDocker = false
     var copied = false
     var suggestions: [FolderSuggestion] = []
     var chosenSuggestions: Set<String> = []
@@ -390,12 +400,15 @@ final class AppModel {
         ticking += 1
         defer { ticking -= 1 }
         Updates.shared.installIfIdle()
-        guard !busy, !scanning, !preferences.roots.isEmpty else { return }
+        guard !busy, !scanning else { return }
+        // Docker's schedule needs no watched folder. Without one, `scan` does nothing.
         await scan()
-        guard preferences.scheduled, !preferences.paused, let engine else { return }
+        guard preferences.scheduled, !preferences.paused, !preferences.roots.isEmpty || preferences.docker.automatic, let engine else { return }
         do {
             let entries = try await engine.runScheduleIfDue()
             if !entries.isEmpty { await reload(); await scan() }
+            // Settings would otherwise keep offering data that is gone.
+            if entries.contains(where: { $0.path.hasPrefix(HistoryEntry.dockerPrefix) }) { refreshDocker(force: true) }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -732,6 +745,68 @@ final class AppModel {
     func setKeepHours(_ hours: Double) { preferences.keepHours = hours; Task { await persist(); await scan() } }
     func setInterval(_ hours: Double) { preferences.intervalHours = hours; Task { await persist() } }
     func togglePaused() { preferences.paused.toggle(); Task { await persist(); restartTimer() } }
+
+    // MARK: Docker
+
+    /// What a cleanup would remove under the current settings.
+    var dockerBytes: Int64 { docker?.bytes(preferences.docker.categories) ?? 0 }
+    /// Opens the confirmation with the kinds that have something to remove right now.
+    func requestDockerClean() {
+        guard let docker else { return }
+        dockerConfirmed = preferences.docker.categories.filter { docker.bytes($0) > 0 }
+        confirmingDocker = !dockerConfirmed.isEmpty
+    }
+    var dockerConfirmedBytes: Int64 { docker?.bytes(dockerConfirmed) ?? 0 }
+    /// The confirmation's list: every category that will go, with its size.
+    var dockerSummary: String {
+        guard let docker else { return "" }
+        let lines = DockerCategory.allCases.filter(dockerConfirmed.contains).map { "\($0.title): \(Format.bytes(docker.bytes($0)))" }
+        return lines.joined(separator: "\n") + "\n\nDocker removes these itself and they can't be restored. Named volumes and anything a container uses stay."
+    }
+    /// Docker measures every volume to answer, so the report is read when Settings opens, at most once a minute,
+    /// and again after something was removed.
+    func refreshDocker(force: Bool = false) {
+        guard let engine, !demo, !cleaningDocker, !readingDocker else { return }
+        if !force, let dockerReadAt, Date().timeIntervalSince(dockerReadAt) < 60 { return }
+        readingDocker = true
+        Task {
+            docker = await Task.detached(priority: .utility) { engine.dockerReport() }.value
+            dockerReadAt = Date(); readingDocker = false
+        }
+    }
+    /// Turning Docker into automatic cleanup asks first, like automatic cleanup itself, because it removes without a review.
+    func requestDockerAutomatic() {
+        if preferences.docker.automatic { preferences.docker.automatic = false; Task { await persist() } } else { confirmingDockerAutomatic = true }
+    }
+    func setDockerAutomatic() { preferences.docker.automatic = true; Task { await persist() } }
+    func toggleDockerThorough() { preferences.docker.thorough.toggle(); Task { await persist() } }
+    /// The kinds automatic cleanup removes from Docker, in words, for the confirmations.
+    var dockerAutomaticKinds: String {
+        var kinds = ["untagged images", "anonymous volumes no container uses", "unused build cache"]
+        if preferences.docker.thorough { kinds += ["stopped containers", "tagged images no container uses"] }
+        return kinds.dropLast().joined(separator: ", ") + ", and " + kinds.last!
+    }
+    /// Says what each kind waits for, because Docker keeps different times for each.
+    var dockerAutomaticMessage: String {
+        let wait = Format.hours(preferences.keepHours)
+        let waits = preferences.docker.thorough
+            ? "Build cache must be unused, volumes seen unused by Headroom, and containers stopped for \(wait); images must be older than \(wait)."
+            : "Build cache must be unused and volumes seen unused by Headroom for \(wait); images must be older than \(wait)."
+        return "Headroom permanently removes Docker's \(dockerAutomaticKinds), with no review, at most every \(Format.hours(preferences.intervalHours)). \(waits) Named volumes and anything a container uses are always kept."
+    }
+    func cleanDocker() {
+        guard !cleaningDocker, !dockerConfirmed.isEmpty else { return }
+        if demo { docker?.reclaimable = [:]; return }
+        guard let engine else { return }
+        let categories = dockerConfirmed
+        cleaningDocker = true
+        Task {
+            do { _ = try await engine.reclaimDocker(categories) } catch { self.error = error.localizedDescription }
+            cleaningDocker = false
+            await reload()
+            refreshDocker(force: true)
+        }
+    }
     func setLowSpace(_ gigabytes: Double) { preferences.lowSpaceGB = gigabytes; Task { await persist() } }
     func toggleCleansWhenLow() { preferences.cleansWhenLow.toggle(); Task { await persist() } }
 

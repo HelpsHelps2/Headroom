@@ -18,3 +18,4 @@ Change accepted decisions through a new record explaining the reason, consequenc
 
 - [0012 Reviewed worktree eligibility and optional agent context](0012-agent-aware-worktree-review.md)
 - [0013 Delegated Codex sessions follow their owner](0013-delegated-codex-sessions.md) (narrows the Codex adapter in 0012)
+- [0014 Docker cleanup through Docker's own commands](0014-docker-cleanup.md) (extends the scope in 0003 and the schedule in 0004)
