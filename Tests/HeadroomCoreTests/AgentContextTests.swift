@@ -8,12 +8,13 @@ final class AgentContextTests: XCTestCase {
         let result = try Command.run("/usr/bin/sqlite3", [path.path, sql])
         XCTAssertEqual(result.status, 0, result.error)
     }
-    func t3(_ f: RepositoryFixture, records: [[String: Any]], active: [String] = []) throws {
+    func t3(_ f: RepositoryFixture, records: [[String: Any]], active: [String] = [], deleted: [String] = []) throws {
         func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "''") + "'" }
         var sql = "CREATE TABLE projection_projects(project_id TEXT, workspace_root TEXT); CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT, project_id TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT); CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT, status TEXT);"
         for record in records {
             let json = String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
-            sql += "INSERT INTO orchestration_v2_projection_threads VALUES(\(quote(record["id"] as! String)),NULL,\(quote(json)),NULL,NULL);"
+            let id = record["id"] as! String
+            sql += "INSERT INTO orchestration_v2_projection_threads VALUES(\(quote(id)),NULL,\(quote(json)),NULL,\(deleted.contains(id) ? "'2026-11-20T12:00:00Z'" : "NULL"));"
         }
         for id in active { sql += "INSERT INTO orchestration_v2_projection_runs VALUES(\(quote(id)),'running');" }
         try database(f, ".t3/userdata/statev2.sqlite", sql)
@@ -102,6 +103,107 @@ final class AgentContextTests: XCTestCase {
         try database(f, ".codex/state_5.sqlite", "UPDATE threads SET archived=0,archived_at=NULL WHERE id='mine';")
         context = AgentContextReader(home: f.home.path).capture()
         XCTAssertFalse(context.completion(tree.path, since: .distantPast))
+    }
+    /// The verdict a worktree gets once it is past the unused window, so only agent completion can hold it back.
+    func agedVerdict(_ f: RepositoryFixture, _ tree: URL) async throws -> WorktreeVerdict? {
+        try await f.survey(try f.engine())[tree.path]?.verdict
+    }
+    func testCodexSessionStartedByT3CountsWhenT3HasNoRecordForItsWorktree() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done"), other = try f.worktree("other")
+        try t3(f, records: [["id": "elsewhere", "worktreePath": other.path, "settledOverride": "settled", "settledAt": "2099-01-01T00:00:00Z"]])
+        try codex(f, cwd: tree.path, rows: [("provider-session", 0, "T3 Code", "", "vscode")])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertTrue(context.failures.isEmpty)
+        XCTAssertEqual(context.summary(tree.path), "Codex completion unconfirmed")
+        let verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
+    }
+    func testCodexSessionStartedByT3CountsWhenT3StoreIsEmpty() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try t3(f, records: [])
+        try codex(f, cwd: tree.path, rows: [("provider-session", 0, "T3 Code", "", "vscode")])
+        XCTAssertEqual(AgentContextReader(home: f.home.path).capture().summary(tree.path), "Codex completion unconfirmed")
+        let verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
+    }
+    func testLegacyT3StoreAnswersForNoCodexSession() throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try database(f, ".t3/userdata/state.sqlite", "CREATE TABLE projection_threads(worktree_path TEXT, deleted_at TEXT); INSERT INTO projection_threads VALUES('\(tree.path)',NULL);")
+        try codex(f, cwd: tree.path, rows: [("provider-session", 1, "T3 Code", "", "vscode")])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertEqual(context.matching(tree.path).map(\.provider).sorted(), ["Codex", "T3"])
+        XCTAssertFalse(context.completion(tree.path, since: .distantPast))
+    }
+    func testDeletedT3ThreadEndsTheCodexSessionsItStarted() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try t3(f, records: [["id": "gone", "worktreePath": tree.path]], deleted: ["gone"])
+        try codex(f, cwd: tree.path, rows: [
+            ("provider-session", 0, "T3 Code", "", "vscode"),
+            ("guardian", 0, "T3 Code", "guardian_review", #"{"subagent":{"other":"guardian"}}"#),
+        ])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertTrue(context.failures.isEmpty)
+        XCTAssertTrue(context.matching(tree.path).isEmpty)
+        let verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .ready)
+    }
+    func testDeletedT3ThreadWithOnlyAProjectRootEndsNothing() throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try t3(f, records: [["id": "gone"]], deleted: ["gone"])
+        // A project root holding every worktree must not cover all of them once its thread is deleted.
+        try database(f, ".t3/userdata/statev2.sqlite", "INSERT INTO projection_projects VALUES('project','\(f.trees.path)'); UPDATE orchestration_v2_projection_threads SET project_id='project';")
+        try codex(f, cwd: tree.path, rows: [("provider-session", 0, "T3 Code", "", "vscode")])
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertTrue(context.failures.isEmpty)
+        XCTAssertEqual(context.summary(tree.path), "Codex completion unconfirmed")
+    }
+    func testHelperWithNothingAnsweringForItsPathStillCounts() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done"), other = try f.worktree("other")
+        let guardian = ("guardian", 0, "T3 Code", "guardian_review", #"{"subagent":{"other":"guardian"}}"#)
+        try codex(f, cwd: tree.path, rows: [guardian])
+        XCTAssertEqual(AgentContextReader(home: f.home.path).capture().matching(tree.path).map(\.id), ["guardian"])
+        var verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
+        // A T3 record for another worktree doesn't answer for this one.
+        try t3(f, records: [["id": "elsewhere", "worktreePath": other.path, "settledOverride": "settled", "settledAt": "2099-01-01T00:00:00Z"]])
+        XCTAssertEqual(AgentContextReader(home: f.home.path).capture().matching(tree.path).map(\.id), ["guardian"])
+        verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
+    }
+    func testCodexDesktopGuardianAloneStillCounts() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try codex(f, cwd: tree.path, rows: [("guardian", 0, "Codex Desktop", "guardian_review", #"{"subagent":{"other":"guardian"}}"#)])
+        XCTAssertEqual(AgentContextReader(home: f.home.path).capture().summary(tree.path), "Codex completion unconfirmed")
+        let verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
+    }
+    func testSubagentFollowsTheThreadBesideIt() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        let subagent = ("spawned", 0, "Codex Desktop", "subagent", #"{"subagent":{"thread_spawn":{"parent_thread_id":"mine","depth":1}}}"#)
+        try codex(f, cwd: tree.path, rows: [("mine", 0, "Codex Desktop", "user", "vscode"), subagent])
+        var context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertEqual(context.matching(tree.path).map(\.id), ["mine"])
+        var verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
+        try database(f, ".codex/state_5.sqlite", "UPDATE threads SET archived=1,archived_at=1794830400 WHERE id='mine';")
+        context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertTrue(context.completion(tree.path, since: .distantPast))
+        verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .ready)
+    }
+    func testCodexStoreWithoutThreadSourceCountsEveryThread() async throws {
+        let f = try RepositoryFixture(), tree = try f.worktree("done")
+        try t3(f, records: [["id": "parent", "worktreePath": tree.path, "settledOverride": "settled", "settledAt": "2099-01-01T00:00:00Z"]])
+        try database(f, ".codex/state_5.sqlite", """
+            CREATE TABLE threads(cwd TEXT,archived INTEGER,archived_at INTEGER,id TEXT,originator TEXT,source TEXT);
+            INSERT INTO threads VALUES('\(tree.path)',0,NULL,'provider-session','T3 Code','vscode');
+            INSERT INTO threads VALUES('\(tree.path)',0,NULL,'spawned','T3 Code','{"subagent":{"other":"guardian"}}');
+            """)
+        let context = AgentContextReader(home: f.home.path).capture()
+        XCTAssertTrue(context.failures.isEmpty)
+        XCTAssertEqual(context.matching(tree.path).compactMap(\.id).sorted(), ["parent", "provider-session", "spawned"])
+        let verdict = try await agedVerdict(f, tree)
+        XCTAssertEqual(verdict, .needsLook)
     }
     func testUnsupportedInstalledSchemaIsNotInactivity() throws {
         let f = try RepositoryFixture()
