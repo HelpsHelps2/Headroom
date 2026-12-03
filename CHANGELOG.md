@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - Merged worktrees that T3 Code ran Codex in are offered for removal once T3 settles them. Headroom used to wait for Codex to archive every thread in the worktree, which T3 never does for the sessions it starts, so these worktrees stayed under "Agent completion unconfirmed" indefinitely. This applies only where T3 has a thread for the worktree; without one, those Codex threads still need an archive.
 - Codex review guardians and spawned subagents no longer count as separate owners of a worktree when another thread in the same folder, or one that contains it, answers for them. Codex never archives them. A helper with no such thread beside it still counts.
