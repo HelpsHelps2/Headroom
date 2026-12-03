@@ -83,11 +83,15 @@ public struct Docker: Sendable {
     private func anyOutput(_ arguments: [String], timeout: Int = 30) -> String? { (try? runner?(arguments, timeout))?.output }
 
     /// Whether the daemon answers, without the slow disk usage read. Its version is the cheapest thing it serves,
-    /// and the client prints nothing for it when no daemon answers. A command that hangs isn't proof Docker is stopped.
+    /// and the client prints nothing for it when no daemon answers. A command that hangs isn't proof Docker is stopped,
+    /// and neither is a failed connection to another machine, where containers may be running all the same. Only a
+    /// socket on this Mac that doesn't answer counts as stopped.
     public func daemon() -> DockerReport.State {
         guard let runner else { return .notInstalled }
         guard let result = try? runner(["version", "--format", "{{.Server.Version}}"], 15) else { return .unreadable }
-        return result.status == 0 && !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .ready : .notRunning
+        if result.status == 0, !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .ready }
+        let host = output(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return host.hasPrefix("unix://") ? .notRunning : .unreadable
     }
 
     public func report() -> DockerReport {

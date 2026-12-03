@@ -126,7 +126,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(running ? "\(Format.bytes(bytes)) unused" : docker.state == .unreadable ? "Docker didn't report its disk use" : "Docker isn't running")
                             .font(.sans(12, .medium))
-                        Text(docker.state == .unreadable ? "It's running, but its answer was late or unreadable. Nothing is cleaned until it reports."
+                        Text(docker.state == .unreadable ? "It couldn't be reached, or its answer was late or unreadable. Nothing is cleaned until it reports."
                              : !running ? "Headroom never starts it. Nothing is cleaned while it's stopped."
                              : model.preferences.docker.thorough ? "Everything Docker reports unused, except named volumes"
                              : "Untagged images, anonymous volumes, and build cache nothing uses")

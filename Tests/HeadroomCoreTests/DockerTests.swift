@@ -32,6 +32,8 @@ final class FakeDocker: @unchecked Sendable {
         /// Prunes find nothing.
         var empty = false
         var buildx = true, driver = "docker", endpoint = "desktop-linux"
+        /// Where the current context's daemon is. Anything but a local socket is another machine.
+        var host = "unix:///Users/someone/.docker/run/docker.sock"
     }
     private let lock = NSLock()
     private var s: State
@@ -85,7 +87,7 @@ final class FakeDocker: @unchecked Sendable {
         // These answer without a daemon.
         switch Array(arguments.prefix(2)) {
         case ["buildx", "version"]: return s.buildx ? ok("github.com/docker/buildx v0.37.1") : .init(status: 1, output: "", error: "docker: unknown command: docker buildx")
-        case ["context", "inspect"]: return ok("desktop-linux")
+        case ["context", "inspect"]: return ok(arguments.last == "{{.Endpoints.docker.Host}}" ? s.host : "desktop-linux")
         default: break
         }
         if arguments.first == "version" {
@@ -263,6 +265,10 @@ final class DockerTests: XCTestCase {
         XCTAssertEqual(Docker(runner: fake.run).report().state, .unreadable, "a hung client doesn't prove the daemon stopped")
         fake.versionHangs = false; fake.running = false
         XCTAssertEqual(Docker(runner: fake.run).report().state, .notRunning)
+        fake.host = "ssh://build@example.invalid"
+        XCTAssertEqual(Docker(runner: fake.run).report().state, .unreadable, "an unreachable remote daemon may still be running containers")
+        fake.host = "tcp://192.0.2.10:2376"
+        XCTAssertEqual(Docker(runner: fake.run).report().state, .unreadable)
     }
 
     func testDiskUsageGetsTwoMinutes() {
@@ -636,7 +642,7 @@ final class DockerTests: XCTestCase {
         fake.running = false; fake.forget()
         let stopped = try await run(engine, clock, minutes: 90)
         XCTAssertTrue(stopped.isEmpty)
-        XCTAssertFalse(fake.calls.contains { $0.first != "version" }, "only the cheap check, at each check")
+        XCTAssertFalse(fake.calls.contains { !["version", "context"].contains($0.first) }, "only the cheap checks, at each check")
         fake.running = true
         let started = try await run(engine, clock, minutes: 5)
         XCTAssertEqual(started.map(\.path), [images, cache], "cleaned at the first check after Docker starts")
@@ -690,6 +696,22 @@ final class DockerTests: XCTestCase {
             let due = try await run(engine, clock, minutes: 10)
             XCTAssertEqual(due.map(\.path), [images, cache])
         }
+    }
+
+    func testAnUnreachableRemoteDockerBreaksTheWait() async throws {
+        let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+        fake.host = "ssh://build@example.invalid"
+        try await engine.save(automatic(f))
+        _ = try await engine.runScheduleIfDue()
+        _ = try await run(engine, clock, minutes: 30)   // seen unused since 0:00
+        // The connection drops for an hour. Containers on that machine can use and drop a volume meanwhile.
+        fake.running = false
+        _ = try await run(engine, clock, minutes: 60)
+        fake.running = true
+        _ = try await run(engine, clock, minutes: 120)  // back at 1:35, with runs then, at 2:35, and at 3:30 not yet
+        XCTAssertNil(fake.removal("volume", "rm"), "unused since 0:00 on paper, but out of sight for an hour of it")
+        _ = try await run(engine, clock, minutes: 10)   // the 3:35 run is two watched hours after 1:35
+        XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new])
     }
 
     func testTurningDockerOffForgetsWhatWasSeen() async throws {
