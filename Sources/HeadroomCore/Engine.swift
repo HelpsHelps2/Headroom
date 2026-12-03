@@ -10,6 +10,7 @@ public actor Engine {
     private let discovery = DiscoveryCache()
     private let inspector: WorktreeInspector
     private let docker: Docker
+    private let home: String
     private var worktrees: [WorktreeStatus] = []
     /// Times the Mac slept while this process kept running. Nothing can use a folder then, so these do not break observation.
     private var sleeps: [DateInterval] = []
@@ -28,7 +29,7 @@ public actor Engine {
                 agents: (@Sendable () -> AgentContext)? = nil,
                 docker: Docker? = nil) throws {
         self.directory = directory; self.store = try StateStore(directory: directory)
-        self.docker = docker ?? Docker(home: home)
+        self.docker = docker ?? Docker(home: home); self.home = home
         let contexts: @Sendable () -> AgentContext = agents ?? { AgentContextReader(home: home).capture() }
         self.scanner = Scanner(home: home)
         self.activityProvider = {
@@ -146,7 +147,8 @@ public actor Engine {
     private func cleanDockerIfDue() throws -> [HistoryEntry] {
         let preferences = try store.preferences(), now = clock()
         guard preferences.cleansDockerAutomatically else { return [] }
-        let space = DiskSpace(capacity: inventory.capacity, available: inventory.available)
+        // With no watched folder nothing is scanned, so there is no reading yet. The scanner measures the home volume then too.
+        let space = inventory.capacity > 0 ? DiskSpace(capacity: inventory.capacity, available: inventory.available) : DiskSpace.read(path: home)
         let early = preferences.cleansWhenLow && LowSpace.isLow(space, preferences) && now >= dockerRetry
         // A stopped Docker doesn't use up the interval: the first check after it starts cleans.
         let docker = docker

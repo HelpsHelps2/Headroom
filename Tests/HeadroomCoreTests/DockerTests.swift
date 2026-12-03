@@ -253,6 +253,18 @@ final class DockerTests: XCTestCase {
         XCTAssertEqual(entries.map(\.path), ["Docker · Untagged images", "Docker · Unused anonymous volumes", "Docker · Build cache"])
     }
 
+    func testLowSpaceCleansDockerWithNoWatchedFolder() async throws {
+        let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+        var p = automatic(f); p.roots = []; p.intervalHours = 24; p.lowSpaceGB = 100_000; p.cleansWhenLow = true
+        try await engine.save(p)
+        // Nothing is scanned without folders, so the engine has to read free space itself.
+        let first = try await engine.runScheduleIfDue()
+        XCTAssertTrue(first.isEmpty)
+        clock.advance(300)
+        let cleaned = try await engine.runScheduleIfDue()
+        XCTAssertEqual(cleaned.count, 3)
+    }
+
     func testDockerFollowsAutomaticCleanup() async throws {
         let changes: [(inout Preferences) -> Void] = [{ $0.scheduled = false }, { $0.paused = true }, { $0.docker.automatic = false }]
         for change in changes {
