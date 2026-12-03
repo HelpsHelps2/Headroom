@@ -90,8 +90,13 @@ public struct Docker: Sendable {
         guard let runner else { return .notInstalled }
         guard let result = try? runner(["version", "--format", "{{.Server.Version}}"], 15) else { return .unreadable }
         if result.status == 0, !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .ready }
+        return isLocal() ? .notRunning : .unreadable
+    }
+    /// Whether the current context's daemon is behind a socket on this Mac. Such a daemon stops and sleeps with the
+    /// Mac. One on another machine keeps running whatever this Mac does. Unknown counts as another machine.
+    public func isLocal() -> Bool {
         let host = output(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return host.hasPrefix("unix://") ? .notRunning : .unreadable
+        return host.hasPrefix("unix://")
     }
 
     public func report() -> DockerReport {

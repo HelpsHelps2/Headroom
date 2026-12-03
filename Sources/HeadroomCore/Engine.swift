@@ -184,9 +184,11 @@ public actor Engine {
     /// folders (0002), Headroom goes by its own observation: a volume goes once these checks have seen it unused for
     /// the whole wait, without a gap in the watching. A quit, a crash, or checks that couldn't list volumes break that
     /// and every wait starts over, because a container may have used a volume meanwhile. A stopped daemon doesn't:
-    /// nothing can use a volume then. Returns the unused anonymous volumes and when each was first seen so.
+    /// nothing can use a volume then. Nor does this Mac's sleep, for a daemon on this Mac. A daemon on another machine
+    /// keeps running through it, so there a sleep is a gap like any other.
+    /// Returns the unused anonymous volumes and when each was first seen so.
     private func observeDockerVolumes(now: Date) throws -> [String: Date] {
-        let sleeps = sleeps
+        let sleeps = sleeps.isEmpty || docker.isLocal() ? sleeps : []
         let unused: [String]?
         switch docker.daemon() {
         case .ready:

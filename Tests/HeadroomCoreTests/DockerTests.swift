@@ -714,6 +714,33 @@ final class DockerTests: XCTestCase {
         XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new])
     }
 
+    /// Thirty watched minutes, then three hours asleep, then the first check after waking.
+    private func sleepThroughTheWait(_ f: Fixture, host: String?) async throws -> (FakeDocker, Engine, Clock) {
+        let fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
+        if let host { fake.host = host }
+        try await engine.save(automatic(f))
+        _ = try await engine.runScheduleIfDue()
+        _ = try await run(engine, clock, minutes: 30)   // seen unused since 0:00
+        let asleep = clock.now(); clock.advance(3 * 3600)
+        await engine.recordSleep(DateInterval(start: asleep, end: clock.now()))
+        _ = try await run(engine, clock, minutes: 5)    // awake at 3:30, checked at 3:35
+        return (fake, engine, clock)
+    }
+    func testSleepCountsAsWatchedForDockerOnThisMac() async throws {
+        let (fake, _, _) = try await sleepThroughTheWait(Fixture(), host: nil)
+        XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new],
+                       "Docker slept with the Mac, so nothing used the volumes meanwhile")
+    }
+    func testSleepBreaksTheWaitForDockerOnAnotherMachine() async throws {
+        let f = try Fixture()   // owns the state folder, so it has to outlive the later runs
+        let (fake, engine, clock) = try await sleepThroughTheWait(f, host: "ssh://build@example.invalid")
+        XCTAssertNil(fake.removal("volume", "rm"), "that machine ran on for three hours nobody watched")
+        _ = try await run(engine, clock, minutes: 115)  // runs at 4:35, and at 5:30 not yet
+        XCTAssertNil(fake.removal("volume", "rm"))
+        _ = try await run(engine, clock, minutes: 10)   // the 5:35 run is two watched hours after 3:35
+        XCTAssertEqual(fake.removal("volume", "rm"), ["volume", "rm", FakeDocker.old, FakeDocker.new])
+    }
+
     func testTurningDockerOffForgetsWhatWasSeen() async throws {
         let f = try Fixture(), fake = FakeDocker(), clock = Clock(), engine = try engine(f, fake, clock)
         var p = automatic(f)
