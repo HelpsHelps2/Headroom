@@ -41,4 +41,6 @@ Each scan re-measures every candidate folder (about 2.6 million files in the inv
 
 Whole-worktree rules and removal are covered with real temporary Git repositories, a local origin, and an injected pull request list: merge evidence, stacked and reused branches, changes after review, nested worktrees and repositories, submodules, ignored files, and restore. The report was run read-only against real worktrees with `headroom-cli worktrees`. Removal has not been run against real worktrees, and how agent tools react when a worktree they recorded disappears has not been tested.
 
+Cargo 1.100 layout, December 7, 2026: fixture tests build both layouts, with and without compiler information, and cover a `build` folder that holds only build script output, a unit missing its fingerprint or its compiler output, and each of the two new lock files held. A read-only `headroom-cli scan` of the maintainer's folders with a separate state directory then found idle `target` folders from Cargo 1.100.1 eligible, where the released 0.7.0 kept all of them, and kept the ones with a running build for their held lock, open files, or recent writes. No real output was removed in that check.
+
 Estimated allocated bytes are shown. Observation-based protection cannot exclude a process that starts after the final check.

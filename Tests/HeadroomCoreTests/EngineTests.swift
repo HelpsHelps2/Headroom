@@ -30,6 +30,23 @@ final class Fixture {
         try FileManager.default.removeItem(at: target.appendingPathComponent(".rustc_info.json"))
         try age()
     }
+    /// Rewrites the output the way Cargo 1.100 and later lay it out: one folder per build unit under `build`.
+    func useUnitCargoLayout(compilerInfo: Bool = true) throws {
+        let fm = FileManager.default, debug = target.appendingPathComponent("debug")
+        try fm.removeItem(at: debug.appendingPathComponent(".fingerprint"))
+        try fm.removeItem(at: debug.appendingPathComponent("deps"))
+        let unit = debug.appendingPathComponent("build/example/1df34786f6015de6")
+        for dir in [unit.appendingPathComponent("fingerprint"), unit.appendingPathComponent("out"),
+                    debug.appendingPathComponent("incremental"), debug.appendingPathComponent("examples"), target.appendingPathComponent("tmp")] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try Data().write(to: unit.appendingPathComponent("fingerprint/invoked.timestamp"))
+        try Data(repeating: 1, count: 8192).write(to: unit.appendingPathComponent("out/libexample-1df34786f6015de6.rlib"))
+        for lock in [".cargo-build-lock", ".cargo-artifact-lock"] { try Data().write(to: debug.appendingPathComponent(lock)) }
+        try Data("Signature: 8a477f597d28d172789f06886806bc55\n".utf8).write(to: target.appendingPathComponent("CACHEDIR.TAG"))
+        if !compilerInfo { try fm.removeItem(at: target.appendingPathComponent(".rustc_info.json")) }
+        try age()
+    }
     func age() throws {
         let old = Date().addingTimeInterval(-86400 * 10)
         if let enumerator = FileManager.default.enumerator(at: target, includingPropertiesForKeys: nil) {
@@ -109,6 +126,69 @@ final class EngineTests: XCTestCase {
         try other.age()
         let invalid = scanner.scan(preferences: other.preferences(), activity: .init(paths: []))
         XCTAssertFalse(try XCTUnwrap(invalid.artifacts.first).eligible)
+    }
+    func testUnitCargoLayoutCanBeCleaned() async throws {
+        for compilerInfo in [true, false] {
+            let f = try Fixture(), engine = try f.engine()
+            try f.useUnitCargoLayout(compilerInfo: compilerInfo)
+            try await engine.save(f.preferences())
+            let inventory = try await engine.scan()
+            let artifact = try XCTUnwrap(inventory.artifacts.first)
+            XCTAssertTrue(artifact.eligible, artifact.reasons.joined(separator: "\n"))
+            let plan = try await engine.plan(paths: [f.target.path])
+            let result = try await engine.execute(plan)
+            XCTAssertEqual(result.first?.outcome, "Cleaned", result.first?.detail ?? "")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.target.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: f.project.appendingPathComponent("Cargo.toml").path))
+        }
+    }
+    func testUnitCargoLayoutNeedsAUnitWithFingerprintAndCompilerOutput() throws {
+        let missing = "No Cargo fingerprints and dependency output were found."
+        func reasons(_ f: Fixture) throws -> [String] {
+            try f.age()
+            return try XCTUnwrap(Scanner(home: f.home.path).scan(preferences: f.preferences(), activity: .init(paths: [])).artifacts.first).reasons
+        }
+        // Compiler information alone doesn't make a `build` folder Cargo's: older Cargo keeps build script output there.
+        let script = try Fixture()
+        try script.useUnitCargoLayout()
+        let build = script.target.appendingPathComponent("debug/build")
+        try FileManager.default.removeItem(at: build.appendingPathComponent("example"))
+        try FileManager.default.createDirectory(at: build.appendingPathComponent("example-1df34786f6015de6/out"), withIntermediateDirectories: true)
+        try Data("generated".utf8).write(to: build.appendingPathComponent("example-1df34786f6015de6/out/bindings.rs"))
+        XCTAssertTrue(try reasons(script).contains(missing))
+
+        let unit = "debug/build/example/1df34786f6015de6"
+        let noTimestamp = try Fixture()
+        try noTimestamp.useUnitCargoLayout()
+        try FileManager.default.removeItem(at: noTimestamp.target.appendingPathComponent(unit + "/fingerprint/invoked.timestamp"))
+        XCTAssertTrue(try reasons(noTimestamp).contains(missing))
+
+        let noOutput = try Fixture()
+        try noOutput.useUnitCargoLayout()
+        try FileManager.default.removeItem(at: noOutput.target.appendingPathComponent(unit + "/out"))
+        XCTAssertTrue(try reasons(noOutput).contains(missing))
+
+        // A build script's run sits beside the real unit and is passed over.
+        let mixed = try Fixture()
+        try mixed.useUnitCargoLayout()
+        let run = mixed.target.appendingPathComponent("debug/build/example/9a0c11d2e4b7f305")
+        try FileManager.default.createDirectory(at: run.appendingPathComponent("fingerprint"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: run.appendingPathComponent("run"), withIntermediateDirectories: true)
+        XCTAssertEqual(try reasons(mixed), [])
+    }
+    func testEitherNewCargoLockHeldProtects() throws {
+        for lock in [".cargo-build-lock", ".cargo-artifact-lock"] {
+            let f = try Fixture()
+            try f.useUnitCargoLayout()
+            let fd = open(f.target.appendingPathComponent("debug/" + lock).path, O_RDWR)
+            defer { close(fd) }
+            XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+            let held = Scanner(home: f.home.path).scan(preferences: f.preferences(), activity: .init(paths: []))
+            XCTAssertTrue(try XCTUnwrap(held.artifacts.first).reasons.contains("Cargo holds a build lock."), lock)
+            flock(fd, LOCK_UN)
+            let idle = Scanner(home: f.home.path).scan(preferences: f.preferences(), activity: .init(paths: []))
+            XCTAssertTrue(try XCTUnwrap(idle.artifacts.first).eligible, lock)
+        }
     }
     func testProcessThatOpensOutputDuringVerificationStopsCleanup() async throws {
         let f = try Fixture(), snapshots = Locked(0), path = f.project.path

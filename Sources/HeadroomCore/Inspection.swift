@@ -235,23 +235,28 @@ final class ProcessLease {
 
 final class CargoLocks {
     private var descriptors: [Int32] = []
+    /// Cargo 1.100 added the build and artifact locks beside the one older versions take. A build holds whichever
+    /// of them its version uses, so any of them held means a build is running.
+    static let names = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"]
     init(target: String) throws {
         do {
             for profile in ["debug", "release"] {
-                let path = target + "/" + profile + "/.cargo-lock"
-                let fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
-                if fd < 0, errno == ENOENT { continue }
-                guard fd >= 0 else { throw HeadroomError.message("Cannot inspect Cargo's build lock.") }
-                descriptors.append(fd)
-                var metadata = stat()
-                guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
-                    throw HeadroomError.message("Cargo's build lock is not a regular file.")
-                }
-                guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-                    throw HeadroomError.message(errno == EWOULDBLOCK ? "Cargo holds a build lock." : "Cannot inspect Cargo's build lock.")
-                }
+                for name in Self.names { try hold(target + "/" + profile + "/" + name) }
             }
         } catch { for fd in descriptors { close(fd) }; descriptors = []; throw error }
+    }
+    private func hold(_ path: String) throws {
+        let fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0, errno == ENOENT { return }
+        guard fd >= 0 else { throw HeadroomError.message("Cannot inspect Cargo's build lock.") }
+        descriptors.append(fd)
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
+            throw HeadroomError.message("Cargo's build lock is not a regular file.")
+        }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw HeadroomError.message(errno == EWOULDBLOCK ? "Cargo holds a build lock." : "Cannot inspect Cargo's build lock.")
+        }
     }
     deinit { for fd in descriptors { flock(fd, LOCK_UN); close(fd) } }
 }

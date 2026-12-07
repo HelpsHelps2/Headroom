@@ -41,7 +41,7 @@ A folder is eligible only when every check passes. Otherwise it is kept and the 
 
 - **Shared rules:** inside a Git worktree under a watched folder; not written for 24 hours (configurable, and you can skip it for worktrees you select); no process has an open file or working directory in the worktree; not pinned; worktree not locked; nothing inside is tracked by Git; no symbolic link in its path; on the same volume. Everything is checked again immediately before deletion, and the folder's identity, size, and file count must match the review.
 - **`node_modules`:** beside a `package.json`, with a lockfile in the project or above it in the same worktree, ignored by Git, and containing an actual install. Symbolic links inside are removed, never followed, so workspace packages and `.bin` targets survive. Hard-linked store files are not counted as reclaimable.
-- **Cargo `target`:** a standard private layout (`debug`, `release`, `tmp`, `rust-analyzer`) with Cargo build evidence, no output redirection in Cargo configuration or environment, and no held Cargo build lock. Anything else inside, such as a Postgres `pgdata` directory, keeps the folder.
+- **Cargo `target`:** a standard private layout (`debug`, `release`, `tmp`, `rust-analyzer`) with Cargo build evidence in either the layout Cargo used before 1.100 or the one it uses since, no output redirection in Cargo configuration or environment, and no held Cargo build lock. Anything else inside, such as a Postgres `pgdata` directory, keeps the folder.
 
 Never touched: `~/.cargo`, sccache, `~/.npm`, `~/.bun`, pnpm and Yarn stores, and any path in the matching environment variables.
 
