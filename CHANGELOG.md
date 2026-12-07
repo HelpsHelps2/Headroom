@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 - Headroom cleans Cargo `target` folders built by Cargo 1.100 and later again. That version moved build output into one folder per build unit, and Headroom only recognized the earlier layout, so it kept every `target` built since with "No Cargo fingerprints and dependency output were found." Both layouts are recognized now.
 - A held `.cargo-build-lock` or `.cargo-artifact-lock`, which Cargo 1.100 added, keeps a `target` folder the same way a held `.cargo-lock` does.
