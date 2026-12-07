@@ -251,8 +251,12 @@ public struct Scanner: Sendable {
             for profile in ["debug", "release"] where names.contains(profile) {
                 let directory = target + "/" + profile
                 let profileNames = Set(try fm.contentsOfDirectory(atPath: directory))
+                // Cargo before 1.100 keeps every unit's fingerprints and output together in the profile folder.
+                // Cargo 1.100 and later gives each unit its own folder under `build`.
                 if profileNames.contains(".fingerprint"), profileNames.contains("deps"),
                    try (hasCompilerInfo || hasGeneratedCargoFiles(in: directory)) {
+                    fingerprint = true
+                } else if profileNames.contains("build"), try hasGeneratedCargoUnits(in: directory + "/build") {
                     fingerprint = true
                 }
                 let directories: Set<String> = [".fingerprint", "deps", "build", "incremental", "examples", ".cargo-lock", ".DS_Store"]
@@ -286,9 +290,34 @@ public struct Scanner: Sendable {
         guard entries.contains(where: { $0.directory && FileInspection.isRegularFile(fingerprints + "/" + $0.name + "/invoked.timestamp") }) else {
             return false
         }
-        return try FileInspection.listing(dependencies).contains { entry in
+        return try hasCompilerOutput(in: dependencies)
+    }
+
+    /// Cargo 1.100 and later: `build/<package>/<hash>/fingerprint` beside that unit's `out`. The folder name proves
+    /// nothing, because older Cargo keeps build script output in `build` too, so one unit must hold what Cargo and
+    /// the compiler write, whether or not compiler information is present.
+    private func hasGeneratedCargoUnits(in build: String) throws -> Bool {
+        var inspected = 0
+        for package in try FileInspection.listing(build) where package.directory {
+            for unit in try FileInspection.listing(build + "/" + package.name) where unit.directory {
+                inspected += 1
+                // One real unit is enough, and a real build has one in its first few folders.
+                guard inspected <= 4096 else { return false }
+                let directory = build + "/" + package.name + "/" + unit.name
+                // Build script runs have fingerprints and no compiler output, so a unit without `out` is passed over.
+                if FileInspection.isRegularFile(directory + "/fingerprint/invoked.timestamp"),
+                   (try? hasCompilerOutput(in: directory + "/out")) == true {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func hasCompilerOutput(in directory: String) throws -> Bool {
+        try FileInspection.listing(directory).contains { entry in
             (entry.name.hasSuffix(".d") || entry.name.hasSuffix(".rlib") || entry.name.hasSuffix(".rmeta"))
-                && FileInspection.isRegularFile(dependencies + "/" + entry.name)
+                && FileInspection.isRegularFile(directory + "/" + entry.name)
         }
     }
 

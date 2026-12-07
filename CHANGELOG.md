@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Headroom cleans Cargo `target` folders built by Cargo 1.100 and later again. That version moved build output into one folder per build unit, and Headroom only recognized the earlier layout, so it kept every `target` built since with "No Cargo fingerprints and dependency output were found." Both layouts are recognized now.
+- A held `.cargo-build-lock` or `.cargo-artifact-lock`, which Cargo 1.100 added, keeps a `target` folder the same way a held `.cargo-lock` does.
+
 ## 0.7.0
 
 - Merged worktrees that T3 Code ran Codex in are offered for removal once T3 settles them. Headroom used to wait for Codex to archive every thread in the worktree, which T3 never does for the sessions it starts, so these worktrees stayed under "Agent completion unconfirmed" indefinitely. This applies only where T3 has a thread for the worktree; without one, those Codex threads still need an archive.
